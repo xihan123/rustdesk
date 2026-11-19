@@ -4,10 +4,260 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/models/additional_server.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
 import '../../models/platform_model.dart';
+
+String _additionalServerStatusText(String? status) => switch (status) {
+      'online' => translate('Online'),
+      'offline' => translate('Offline'),
+      'not-deployed' => translate('Not deployed'),
+      'id-conflict' => translate('ID conflict'),
+      'unsupported' => translate('Unsupported'),
+      _ => '',
+    };
+
+void showAdditionalServerSettings(OverlayDialogManager dialogManager,
+    {VoidCallback? onChanged}) async {
+  if (bind.mainIsOptionFixed(key: additionalRendezvousServersOption)) {
+    showToast(translate('This setting is fixed by your administrator.'));
+    return;
+  }
+  List<AdditionalServer> servers;
+  Map<String, String> statuses = {};
+  try {
+    final raw =
+        await bind.mainGetOption(key: additionalRendezvousServersOption);
+    servers = decodeAdditionalServers(raw.isEmpty ? '[]' : raw);
+    final rawStatuses =
+        await bind.mainGetOption(key: additionalRendezvousServerStatusOption);
+    if (rawStatuses.isNotEmpty) {
+      statuses = (jsonDecode(rawStatuses) as Map<String, dynamic>)
+          .map((host, status) => MapEntry(host, status.toString()));
+    }
+  } catch (error) {
+    debugPrint('Failed to load additional servers: $error');
+    showToast(translate('Invalid server configuration'));
+    return;
+  }
+
+  var isSaving = false;
+  dialogManager.show((setState, close, context) {
+    Future<bool> save(List<AdditionalServer> updated,
+        {bool rethrowError = false}) async {
+      setState(() => isSaving = true);
+      try {
+        if (bind.mainIsOptionFixed(key: additionalRendezvousServersOption)) {
+          throw StateError(
+              translate('This setting is fixed by your administrator.'));
+        }
+        await bind.mainSetOption(
+          key: additionalRendezvousServersOption,
+          value: encodeAdditionalServers(updated),
+        );
+        final raw =
+            await bind.mainGetOption(key: additionalRendezvousServersOption);
+        final canonicalServers =
+            decodeAdditionalServers(raw.isEmpty ? '[]' : raw);
+        setState(() => servers = canonicalServers);
+        notifyAdditionalServersChanged();
+        onChanged?.call();
+        return true;
+      } catch (error) {
+        debugPrint('Failed to save additional servers: $error');
+        if (rethrowError) rethrow;
+        showToast(error.toString());
+        return false;
+      } finally {
+        setState(() => isSaving = false);
+      }
+    }
+
+    Future<void> edit([int? index]) async {
+      final original = index == null ? null : servers[index];
+      final result = await _showAdditionalServerEditor(
+        dialogManager,
+        original,
+        (updated) {
+          final next = [...servers];
+          if (index == null) {
+            next.add(updated);
+          } else {
+            next[index] = updated;
+          }
+          return save(next, rethrowError: true);
+        },
+      );
+      if (result) setState(() {});
+    }
+
+    Future<void> remove(int index) async {
+      final next = [...servers]..removeAt(index);
+      await save(next);
+    }
+
+    return CustomAlertDialog(
+      title: Row(
+        children: [
+          Expanded(child: Text(translate('Additional servers'))),
+          IconButton(
+            tooltip: translate('Add'),
+            onPressed: isSaving ? null : () => edit(),
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 360),
+        child: servers.isEmpty
+            ? Text(translate('No additional servers'))
+            : SizedBox(
+                width: 500,
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (var i = 0; i < servers.length; i++)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Switch(
+                          value: servers[i].enabled,
+                          onChanged: isSaving
+                              ? null
+                              : (enabled) => save([
+                                    for (var j = 0; j < servers.length; j++)
+                                      if (i == j)
+                                        AdditionalServer(
+                                          host: servers[j].host,
+                                          relay: servers[j].relay,
+                                          key: servers[j].key,
+                                          enabled: enabled,
+                                        )
+                                      else
+                                        servers[j],
+                                  ]),
+                        ),
+                        title: Text(servers[i].host),
+                        subtitle: _additionalServerStatusText(
+                                    statuses[servers[i].host])
+                                .isEmpty
+                            ? null
+                            : Text(_additionalServerStatusText(
+                                statuses[servers[i].host])),
+                        trailing: Wrap(
+                          spacing: 0,
+                          children: [
+                            IconButton(
+                              tooltip: translate('Edit'),
+                              onPressed: isSaving ? null : () => edit(i),
+                              icon: const Icon(Icons.edit_outlined),
+                            ),
+                            IconButton(
+                              tooltip: translate('Delete'),
+                              onPressed: isSaving ? null : () => remove(i),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+      actions: [
+        dialogButton('Close',
+            onPressed: isSaving ? null : close, isOutline: true),
+      ],
+    );
+  });
+}
+
+Future<bool> _showAdditionalServerEditor(
+  OverlayDialogManager dialogManager,
+  AdditionalServer? server,
+  Future<bool> Function(AdditionalServer) onSave,
+) async {
+  final hostController = TextEditingController(text: server?.host ?? '');
+  final relayController = TextEditingController(text: server?.relay ?? '');
+  final keyController = TextEditingController(text: server?.key ?? '');
+  var result = false;
+  var isSaving = false;
+  var hostError = '';
+  try {
+    await dialogManager.show((setState, close, context) {
+      Future<void> submit() async {
+        final host = hostController.text.trim();
+        if (host.isEmpty) {
+          setState(() => hostError = translate('Can not be empty'));
+          return;
+        }
+        setState(() {
+          hostError = '';
+          isSaving = true;
+        });
+        var saved = false;
+        try {
+          saved = await onSave(AdditionalServer(
+            host: host,
+            relay: relayController.text.trim(),
+            key: keyController.text.trim(),
+            enabled: server?.enabled ?? true,
+          ));
+        } catch (error) {
+          setState(() => hostError = error.toString());
+        } finally {
+          setState(() => isSaving = false);
+        }
+        if (saved) {
+          result = true;
+          close();
+        }
+      }
+
+      return CustomAlertDialog(
+        title: Text(translate(server == null ? 'Add server' : 'Edit server')),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 320),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              serverSettingsTextFormField(
+                label: translate('Server address'),
+                controller: hostController,
+                errorMsg: hostError,
+                autofocus: true,
+              ),
+              const SizedBox(height: 8),
+              serverSettingsTextFormField(
+                label: translate('Relay Server'),
+                controller: relayController,
+                errorMsg: '',
+              ),
+              const SizedBox(height: 8),
+              serverSettingsTextFormField(
+                label: translate('Key'),
+                controller: keyController,
+                errorMsg: '',
+              ),
+              if (isSaving) const LinearProgressIndicator(),
+            ],
+          ),
+        ),
+        actions: [
+          dialogButton('Cancel',
+              onPressed: isSaving ? null : close, isOutline: true),
+          dialogButton('OK', onPressed: isSaving ? null : submit),
+        ],
+      );
+    });
+  } finally {
+    hostController.dispose();
+    relayController.dispose();
+    keyController.dispose();
+  }
+  return result;
+}
 
 void _showSuccess() {
   showToast(translate("Successful"));

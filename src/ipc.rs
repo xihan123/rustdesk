@@ -49,7 +49,10 @@ use hbb_common::{
     tokio_util::codec::Framed,
     ResultType,
 };
-use base::config::keys::{self, OPTION_ALLOW_WEBSOCKET};
+use base::config::{
+    additional_servers::canonicalize_additional_servers_with_primary_hosts,
+    keys::{self, OPTION_ALLOW_WEBSOCKET},
+};
 #[cfg(windows)]
 pub(crate) use ipc_auth::authorize_windows_portable_service_ipc_connection;
 #[cfg(windows)]
@@ -795,6 +798,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
 pub struct CheckIfRestart {
     stop_service: String,
     rendezvous_servers: Vec<String>,
+    additional_rendezvous_servers: String,
     audio_input: String,
     voice_call_input: String,
     ws: String,
@@ -808,6 +812,7 @@ impl CheckIfRestart {
         CheckIfRestart {
             stop_service: Config::get_option("stop-service"),
             rendezvous_servers: Config::get_rendezvous_servers(),
+            additional_rendezvous_servers: Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS),
             audio_input: Config::get_option("audio-input"),
             voice_call_input: Config::get_option("voice-call-input"),
             ws: Config::get_option(OPTION_ALLOW_WEBSOCKET),
@@ -829,6 +834,7 @@ impl Drop for CheckIfRestart {
         if allow_insecure_tls_fallback_changed
             || self.stop_service != Config::get_option("stop-service")
             || self.rendezvous_servers != Config::get_rendezvous_servers()
+            || self.additional_rendezvous_servers != Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS)
             || self.ws != Config::get_option(OPTION_ALLOW_WEBSOCKET)
             || self.disable_udp != Config::get_option(keys::OPTION_DISABLE_UDP)
             || self.api_server != Config::get_option("api-server")
@@ -991,6 +997,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     ));
                 } else if name == "rendezvous_servers" {
                     value = Some(Config::get_rendezvous_servers().join(","));
+                } else if name == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS {
+                    value = Some(crate::rendezvous_mediator::additional_server_status_json());
                 } else if name == "fingerprint" {
                     value = if Config::get_key_confirmed() {
                         Some(crate::common::pk_to_fingerprint(Config::get_key_pair().1))
@@ -1014,6 +1022,12 @@ async fn handle(data: Data, stream: &mut Connection) {
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
             Some(value) => {
+                if name == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS {
+                    allow_err!(stream.send(&Data::SecurityConfigError(
+                        "Additional server status is read-only".to_owned(),
+                    )).await);
+                    return;
+                }
                 let mut updated = true;
                 if name == "id" {
                     // An empty id would wipe the local id and unconfirm the key (cf. #15626).
@@ -1080,10 +1094,70 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         Data::Options(value) => match value {
             None => {
-                let v = Config::get_options();
+                let mut v = Config::get_options();
+                v.remove(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS);
                 allow_err!(stream.send(&Data::Options(Some(v))).await);
             }
             Some(value) => {
+                let mut value = value;
+                if value.contains_key(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS) {
+                    allow_err!(stream.send(&Data::SecurityConfigError(
+                        "Additional server status is read-only".to_owned(),
+                    )).await);
+                    return;
+                }
+                let additional_servers_key = keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS;
+                let current_additional_servers = Config::get_option(additional_servers_key);
+                let additional_servers_fixed =
+                    crate::ui_interface::is_option_fixed(additional_servers_key);
+                if let Some(raw) = value.get(additional_servers_key).cloned() {
+                    let primary_hosts =
+                        base::config::additional_servers::primary_hosts_with_pending_options(&value);
+                    let canonical = match canonicalize_additional_servers_with_primary_hosts(
+                        &raw,
+                        &primary_hosts,
+                    ) {
+                        Ok(canonical) => canonical,
+                        Err(error) => {
+                            allow_err!(stream
+                                .send(&Data::SecurityConfigError(error.to_string()))
+                                .await);
+                            return;
+                        }
+                    };
+                    let unchanged_fixed_value = additional_servers_fixed
+                        && (raw == current_additional_servers
+                            || canonicalize_additional_servers_with_primary_hosts(
+                                &current_additional_servers,
+                                &primary_hosts,
+                            )
+                            .map_or(false, |current| current == canonical));
+                    if unchanged_fixed_value {
+                        if current_additional_servers.is_empty() {
+                            value.remove(additional_servers_key);
+                        } else {
+                            value.insert(
+                                additional_servers_key.to_owned(),
+                                current_additional_servers.clone(),
+                            );
+                        }
+                    } else if canonical == "[]" {
+                        value.remove(additional_servers_key);
+                    } else {
+                        value.insert(additional_servers_key.to_owned(), canonical);
+                    }
+                }
+                let additional_servers_changed = current_additional_servers
+                    != value
+                        .get(additional_servers_key)
+                        .cloned()
+                        .unwrap_or_default();
+                if additional_servers_changed && additional_servers_fixed {
+                    allow_err!(stream.send(&Data::SecurityConfigError(
+                        "Additional ID servers are fixed by your administrator".to_owned(),
+                    )).await);
+                    return;
+                }
                 let _chk = CheckIfRestart::new();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
@@ -2010,6 +2084,8 @@ async fn get_options_(ms_timeout: u64) -> ResultType<HashMap<String, String>> {
     let mut c = connect(ms_timeout, "").await?;
     c.send(&Data::Options(None)).await?;
     if let Some(Data::Options(Some(value))) = c.next_timeout(ms_timeout).await? {
+        let mut value = value;
+        value.remove(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS);
         Config::set_options(value.clone());
         Ok(value)
     } else {
@@ -2048,9 +2124,14 @@ pub fn set_option(key: &str, value: &str) {
 pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
     let _nat = CheckTestNatType::new();
     let affected = crate::trusted_devices::config::changes_authentication(&value);
+    let additional_servers_changed = Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS)
+        != value
+            .get(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS)
+            .cloned()
+            .unwrap_or_default();
     let connection = connect(1000, "").await;
-    if affected && connection.is_err() {
-        bail!("The host is unavailable; authentication settings were not changed");
+    if (affected || additional_servers_changed) && connection.is_err() {
+        bail!("The host is unavailable; the configuration was not changed");
     }
     if let Ok(mut c) = connection {
         c.send(&Data::Options(Some(value.clone()))).await?;
@@ -2062,8 +2143,8 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
             }
             Ok(Some(Data::Options(None))) => {}
             Ok(Some(Data::SecurityConfigError(error))) => bail!(error),
-            Err(error) if affected => return Err(error),
-            _ if affected => bail!("The host did not confirm the configuration update"),
+            Err(error) if affected || additional_servers_changed => return Err(error),
+            _ if affected || additional_servers_changed => bail!("The host did not confirm the configuration update"),
             _ => {}
         }
     }

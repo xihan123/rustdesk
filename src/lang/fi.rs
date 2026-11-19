@@ -827,5 +827,18 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Request approval", "Pyydä hyväksyntää"),
         ("Forever", "Ikuisesti"),
         ("username-login-disabled-oidc-unavailable", "Kirjautuminen käyttäjätunnuksella ja salasanalla on poistettu käytöstä, eikä OIDC-kirjautumistapoja ole saatavilla."),
+        ("Additional servers", ""),
+        ("No additional servers", ""),
+        ("Default server", ""),
+        ("Online", ""),
+        ("Offline", ""),
+        ("Not deployed", ""),
+        ("ID conflict", ""),
+        ("Add server", ""),
+        ("Edit server", ""),
+        ("Server address", ""),
+        ("Key", ""),
+        ("Additional servers use native TCP/UDP connections.", ""),
+        ("This setting is fixed by your administrator.", ""),
     ].iter().cloned().collect();
 }

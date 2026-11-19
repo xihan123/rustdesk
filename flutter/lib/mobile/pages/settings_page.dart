@@ -16,6 +16,7 @@ import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
+import '../../models/additional_server.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
@@ -775,6 +776,19 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     _isUsingPublicServer = await bind.mainIsUsingPublicServer();
                     setState(callback);
                   });
+                }),
+          if (!disabledSettings &&
+              !_hideNetwork &&
+              !_hideServer &&
+              !isWeb &&
+              !isOptionFixed(additionalRendezvousServersOption))
+            SettingsTile(
+                title: Text(translate('Additional servers')),
+                leading: Icon(Icons.dns),
+                description: Text(translate(
+                    'Additional servers use native TCP/UDP connections.')),
+                onPressed: (context) {
+                  showAdditionalServerSettings(gFFI.dialogManager);
                 }),
           if (!_hideNetwork && !_hideProxy)
             SettingsTile(

@@ -422,19 +422,66 @@ pub fn set_options(m: HashMap<String, String>) {
     hbb_common::allow_err!(try_set_options(m));
 }
 
-pub fn try_set_options(m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+pub fn try_set_options(mut m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+    if m.contains_key(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS) {
+        hbb_common::bail!("Additional server status is read-only");
+    }
+    let additional_servers_key = keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS;
+    let current_additional_servers = Config::get_option(additional_servers_key);
+    let additional_servers_fixed = is_option_fixed(additional_servers_key);
+    if let Some(raw) = m.get(additional_servers_key).cloned() {
+        let primary_hosts = base::config::additional_servers::primary_hosts_with_pending_options(&m);
+        let canonical = base::config::additional_servers::canonicalize_additional_servers_with_primary_hosts(
+            &raw,
+            &primary_hosts,
+        )?;
+        let unchanged_fixed_value = additional_servers_fixed
+            && (raw == current_additional_servers
+                || base::config::additional_servers::canonicalize_additional_servers_with_primary_hosts(
+                    &current_additional_servers,
+                    &primary_hosts,
+                )
+                .map_or(false, |current| current == canonical));
+        if unchanged_fixed_value {
+            if current_additional_servers.is_empty() {
+                m.remove(additional_servers_key);
+            } else {
+                m.insert(additional_servers_key.to_owned(), current_additional_servers.clone());
+            }
+        } else if canonical == "[]" {
+            m.remove(additional_servers_key);
+        } else {
+            m.insert(additional_servers_key.to_owned(), canonical);
+        }
+    }
+    let additional_servers_changed = current_additional_servers
+        != m
+            .get(additional_servers_key)
+            .cloned()
+            .unwrap_or_default();
+    if additional_servers_changed && additional_servers_fixed {
+        hbb_common::bail!("Additional ID servers are fixed by your administrator");
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        if !crate::trusted_devices::config::changes_authentication(&m) {
+        if !crate::trusted_devices::config::changes_authentication(&m) && !additional_servers_changed {
             *OPTIONS.lock().unwrap() = m.clone();
             hbb_common::allow_err!(ipc::set_options(m));
             return Ok(());
         }
         ipc::set_options(m.clone())?;
-        *OPTIONS.lock().unwrap() = m;
+        if additional_servers_changed {
+            *OPTIONS.lock().unwrap() = ipc::get_options();
+        } else {
+            *OPTIONS.lock().unwrap() = m;
+        }
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::trusted_devices::config::set_options(m)?;
+    #[cfg(target_os = "android")]
+    if additional_servers_changed {
+        crate::rendezvous_mediator::RendezvousMediator::restart();
+    }
     Ok(())
 }
 

@@ -827,5 +827,18 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Request approval", "請求批准"),
         ("Forever", "永久"),
         ("username-login-disabled-oidc-unavailable", "使用者名稱和密碼登入已停用，且沒有可用的 OIDC 登入方式。"),
+        ("Additional servers", "附加伺服器"),
+        ("No additional servers", "沒有附加伺服器"),
+        ("Default server", "預設伺服器"),
+        ("Online", "線上"),
+        ("Offline", "離線"),
+        ("Not deployed", "尚未部署"),
+        ("ID conflict", "ID 衝突"),
+        ("Add server", "新增伺服器"),
+        ("Edit server", "編輯伺服器"),
+        ("Server address", "伺服器位址"),
+        ("Key", "金鑰"),
+        ("Additional servers use native TCP/UDP connections.", "附加伺服器使用原生 TCP/UDP 連線。"),
+        ("This setting is fixed by your administrator.", "此設定由管理員固定，無法變更。"),
     ].iter().cloned().collect();
 }

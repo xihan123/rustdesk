@@ -466,13 +466,65 @@ impl Client {
             ));
         }
 
-        let other_server = interface.get_lch().read().unwrap().other_server.clone();
-        let (peer, other_server, key, token) = if let Some((a, b, c)) = other_server.as_ref() {
-            (a.as_ref(), b.as_ref(), c.as_ref(), "")
-        } else {
-            (peer, "", key, token)
+        let lch = interface.get_lch();
+        let (other_server, explicitly_selected) = {
+            let lch = lch.read().unwrap();
+            (lch.other_server.clone(), lch.additional_server_selected)
         };
-        let (rendezvous_server, servers, contained) = if other_server.is_empty() {
+        let cached_other_server_key = other_server
+            .as_ref()
+            .map(|(_, _, server_key)| server_key.clone())
+            .unwrap_or_default();
+        let (peer, mut other_server, mut key, mut token) = if let Some((a, b, c)) =
+            other_server.as_ref()
+        {
+            (a.clone(), b.clone(), c.clone(), String::new())
+        } else {
+            (peer.to_owned(), String::new(), key.to_owned(), token.to_owned())
+        };
+        let mut additional_server = None;
+        if !other_server.is_empty() {
+            let raw = Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS);
+            let profiles = if raw.trim().is_empty() { "[]" } else { &raw };
+            match base::config::additional_servers::find_additional_server(
+                &other_server,
+                profiles,
+                &Config::get_rendezvous_server(),
+            ) {
+                Ok(Some(profile)) => {
+                    other_server = profile.host.clone();
+                    key = profile.key.clone();
+                    token.clear();
+                    let mut lch = lch.write().unwrap();
+                    lch.id = format!("{peer}@{other_server}");
+                    lch.other_server = Some((
+                        peer.clone(),
+                        other_server.clone(),
+                        cached_other_server_key,
+                    ));
+                    lch.additional_server_host = Some(other_server.clone());
+                    additional_server = Some(profile);
+                }
+                Ok(None) if explicitly_selected => {
+                    bail!("The selected additional ID server is no longer configured");
+                }
+                Ok(None) => {
+                    let mut lch = lch.write().unwrap();
+                    if let Some((_, host, _)) = lch.other_server.as_mut() {
+                        *host = other_server.clone();
+                    }
+                    lch.additional_server_host = None;
+                }
+                Err(err) => bail!("Invalid additional ID server configuration: {err}"),
+            }
+        } else if explicitly_selected {
+            bail!("The selected additional ID server is invalid");
+        } else {
+            lch.write().unwrap().additional_server_host = None;
+        }
+        let (rendezvous_server, servers, contained) = if let Some(profile) = &additional_server {
+            (profile.host.clone(), Vec::new(), true)
+        } else if other_server.is_empty() {
             crate::get_rendezvous_server(1_000).await
         } else {
             if other_server == PUBLIC_SERVER {
@@ -488,6 +540,14 @@ impl Client {
                 (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
             }
         };
+        let server_identity_key = additional_server.as_ref().map(|profile| profile.key.clone());
+        let relay_override = additional_server
+            .as_ref()
+            .map(|profile| profile.relay.clone())
+            .unwrap_or_default();
+        if additional_server.is_some() && use_ws() {
+            bail!("Additional ID servers do not support WebSocket connections yet");
+        }
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.
@@ -541,9 +601,9 @@ impl Client {
         };
         let has_webrtc_offerer = webrtc_offerer.is_some();
         let fut = Self::_start_inner(
-            peer.to_owned(),
-            key.to_owned(),
-            token.to_owned(),
+            peer.clone(),
+            key.clone(),
+            token.clone(),
             conn_type,
             interface.clone(),
             udp.clone(),
@@ -553,6 +613,8 @@ impl Client {
             rendezvous_server.clone(),
             servers.clone(),
             contained,
+            relay_override.clone(),
+            server_identity_key.clone(),
         );
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second
@@ -569,9 +631,9 @@ impl Client {
         // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
         // The preferred request retains its own socket for WebRTC signaling.
         let fallback_fut = Self::_start_inner(
-            peer.to_owned(),
-            key.to_owned(),
-            token.to_owned(),
+            peer,
+            key,
+            token,
             conn_type,
             interface,
             (None, None),
@@ -581,6 +643,8 @@ impl Client {
             rendezvous_server,
             servers,
             contained,
+            relay_override,
+            server_identity_key,
         )
         .boxed();
         if has_webrtc_offerer {
@@ -807,6 +871,8 @@ impl Client {
         mut rendezvous_server: String,
         servers: Vec<String>,
         contained: bool,
+        relay_override: String,
+        server_identity_key: Option<String>,
     ) -> ResultType<(
         (
             Stream,
@@ -1025,7 +1091,11 @@ impl Client {
                             peer_nat_type = ph.nat_type();
                             is_local = ph.is_local();
                             signed_id_pk = ph.pk.into();
-                            relay_server = ph.relay_server;
+                            relay_server = if relay_override.is_empty() {
+                                ph.relay_server
+                            } else {
+                                relay_override.clone()
+                            };
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
                             feedback = ph.feedback;
                             webrtc_sdp_answer = ph.webrtc_sdp_answer;
@@ -1125,11 +1195,15 @@ impl Client {
                         // Keep relay_server for a WebRTC secure-failure fallback: request_relay
                         // coordinates a FRESH uuid via the rendezvous server, so it works even if
                         // the raced create_relay already consumed the original uuid pairing.
-                        let relay_server_rr = rr.relay_server.clone();
+                        let relay_server_rr = if relay_override.is_empty() {
+                            rr.relay_server.clone()
+                        } else {
+                            relay_override.clone()
+                        };
                         let fut = Self::create_relay(
                             &peer,
                             rr.uuid,
-                            rr.relay_server,
+                            relay_server_rr.clone(),
                             &key,
                             conn_type,
                             my_addr.is_ipv4(),
@@ -1197,10 +1271,11 @@ impl Client {
                         let (mut conn, kcp, mut typ, mut direct) = race_result?;
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
-                        let pk = match Self::secure_connection(
+                        let pk = match Self::secure_connection_for_server(
                             &peer,
                             signed_id_pk.clone(),
                             &key,
+                            server_identity_key.as_deref(),
                             &mut conn,
                         )
                         .await
@@ -1235,10 +1310,11 @@ impl Client {
                                         relay_e
                                     )
                                 })?;
-                                let pk = Self::secure_connection(
+                                let pk = Self::secure_connection_for_server(
                                     &peer,
                                     signed_id_pk,
                                     &key,
+                                    server_identity_key.as_deref(),
                                     &mut relay_conn,
                                 )
                                 .await?;
@@ -1379,6 +1455,7 @@ impl Client {
                 my_nat_type,
                 is_local,
                 &key,
+                server_identity_key.as_deref(),
                 &token,
                 conn_type,
                 interface,
@@ -1408,6 +1485,7 @@ impl Client {
         my_nat_type: i32,
         is_local: bool,
         key: &str,
+        server_identity_key: Option<&str>,
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
@@ -1580,7 +1658,14 @@ impl Client {
             start.elapsed(),
             punch_type
         );
-        let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
+        let res = Self::secure_connection_for_server(
+            peer_id,
+            signed_id_pk.clone(),
+            key,
+            server_identity_key,
+            &mut conn,
+        )
+        .await;
         let pk: Option<Vec<u8>> = match res {
             Ok(pk) => pk,
             Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
@@ -1602,8 +1687,14 @@ impl Client {
                 .await
                 {
                     Ok(mut relay_conn) => {
-                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn)
-                            .await
+                        match Self::secure_connection_for_server(
+                            peer_id,
+                            signed_id_pk,
+                            key,
+                            server_identity_key,
+                            &mut relay_conn,
+                        )
+                        .await
                         {
                             Ok(pk) => {
                                 conn = relay_conn;
@@ -1784,6 +1875,36 @@ impl Client {
             }
         }
         Ok(option_pk)
+    }
+
+    async fn secure_connection_for_server(
+        peer_id: &str,
+        signed_id_pk: Vec<u8>,
+        key: &str,
+        server_identity_key: Option<&str>,
+        conn: &mut Stream,
+    ) -> ResultType<Option<Vec<u8>>> {
+        let Some(server_key) = server_identity_key else {
+            return Self::secure_connection(peer_id, signed_id_pk, key, conn).await;
+        };
+        if server_key.is_empty() {
+            conn.send(&Message::new()).await?;
+            return Ok(None);
+        }
+        let Some(rs_pk) = get_rs_pk(server_key) else {
+            bail!("Invalid public key for additional ID server");
+        };
+        let Ok((id, _)) = decode_id_pk(&signed_id_pk, &rs_pk) else {
+            bail!("Invalid peer identity from additional ID server");
+        };
+        if id != peer_id {
+            bail!("Peer identity does not match the requested ID");
+        }
+        let pk = Self::secure_connection(peer_id, signed_id_pk, server_key, conn).await?;
+        if pk.is_none() || !conn.is_secured() {
+            bail!("Additional ID server peer handshake was not encrypted");
+        }
+        Ok(pk)
     }
 
     /// Request a relay connection to the server.
@@ -2875,6 +2996,8 @@ pub struct LoginConfigHandler {
     switch_back_allowed: bool,
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
+    additional_server_selected: bool,
+    additional_server_host: Option<String>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
@@ -2918,12 +3041,17 @@ impl LoginConfigHandler {
         login_method: &str,
     ) {
         let mut id = id;
+        self.additional_server_selected = false;
+        self.additional_server_host = None;
         if id.contains("@") {
             let mut v = id.split("@");
             let raw_id: &str = v.next().unwrap_or_default();
             let mut server_key = v.next().unwrap_or_default().split('?');
             let server = server_key.next().unwrap_or_default();
             let args = server_key.next().unwrap_or_default();
+            self.additional_server_selected = args
+                .split('&')
+                .any(|arg| arg.eq_ignore_ascii_case("additional=1"));
             let key = if server == PUBLIC_SERVER {
                 config::RS_PUB_KEY.to_owned()
             } else {
@@ -2944,7 +3072,21 @@ impl LoginConfigHandler {
             if real_id != raw_id {
                 force_relay = true;
             }
-            self.other_server = Some((real_id.clone(), server.to_owned(), key));
+            let server = if self.additional_server_selected {
+                base::config::additional_servers::canonicalize_host(server)
+                    .unwrap_or_else(|_| server.to_owned())
+            } else {
+                let profiles = Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS);
+                base::config::additional_servers::find_additional_server(
+                    server,
+                    &profiles,
+                    &Config::get_rendezvous_server(),
+                )
+                .ok()
+                .flatten()
+                .map_or_else(|| server.to_owned(), |profile| profile.host)
+            };
+            self.other_server = Some((real_id.clone(), server.clone(), key));
             id = format!("{real_id}@{server}");
         } else {
             let real_id = crate::ui_interface::handle_relay_id(&id);
@@ -2993,7 +3135,7 @@ impl LoginConfigHandler {
         self.force_relay = self.policy_relay || use_ws();
         if let Some((real_id, server, key)) = &self.other_server {
             let other_server_key = self.get_option("other-server-key");
-            if !other_server_key.is_empty() && key.is_empty() {
+            if !self.additional_server_selected && !other_server_key.is_empty() && key.is_empty() {
                 self.other_server = Some((real_id.to_owned(), server.to_owned(), other_server_key));
             }
         }
@@ -3784,7 +3926,10 @@ impl LoginConfigHandler {
     ) -> Message {
         let my_id = Config::get_id();
         let (my_id, pure_id) = if let Some((id, _, _)) = self.other_server.as_ref() {
-            let server = Config::get_rendezvous_server();
+            let server = self
+                .additional_server_host
+                .clone()
+                .unwrap_or_else(Config::get_rendezvous_server);
             (format!("{my_id}@{server}"), id.clone())
         } else {
             (my_id, self.id.clone())
@@ -5912,6 +6057,61 @@ mod kx_tests {
         conn.send(&test_delay(1)).await.unwrap();
         let decrypted = matches!(conn.next().await, Some(Ok(b)) if delay_in(&b) == Some(2));
         (seen.await.unwrap(), decrypted)
+    }
+
+    async fn assert_server_identity_rejected_without_sending(
+        signed_id_pk: Vec<u8>,
+        server_key: String,
+    ) {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut stream = FramedStream::from(stream, addr);
+            let received = timeout(1000, stream.next()).await;
+            tx.send(matches!(received, Ok(Some(Ok(_))))).ok();
+        });
+
+        let mut conn = connect_tcp(host, 3000).await.unwrap();
+        assert!(Client::secure_connection_for_server(
+            PEER_ID,
+            signed_id_pk,
+            "",
+            Some(&server_key),
+            &mut conn,
+        )
+        .await
+        .is_err());
+        drop(conn);
+        assert!(!rx.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn additional_server_rejects_untrusted_or_wrong_peer_identity_before_handshake() {
+        let (trusted_pk, _) = sign::gen_keypair();
+        let (untrusted_pk, untrusted_sk) = sign::gen_keypair();
+        let other_id = IdPk {
+            id: "987654321".to_owned(),
+            pk: vec![1; 32].into(),
+            ..Default::default()
+        }
+        .write_to_bytes()
+        .unwrap();
+        let signed_other_id = sign::sign(&other_id, &untrusted_sk);
+
+        assert_server_identity_rejected_without_sending(
+            signed_other_id.clone(),
+            crate::encode64(trusted_pk.0),
+        )
+        .await;
+        assert_server_identity_rejected_without_sending(
+            signed_other_id,
+            crate::encode64(untrusted_pk.0),
+        )
+        .await;
     }
 
     #[tokio::test]

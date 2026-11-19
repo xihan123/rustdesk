@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/widgets/additional_server_selector.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -15,6 +16,7 @@ import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
+import '../../models/additional_server.dart';
 import '../../models/platform_model.dart';
 import 'home_page.dart';
 
@@ -45,6 +47,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   final TextEditingController _idEditingController = TextEditingController();
 
   final AllPeersLoader _allPeersLoader = AllPeersLoader();
+  String? _selectedAdditionalServerHost;
 
   StreamSubscription? _uniLinksSubscription;
 
@@ -67,9 +70,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        final displayId = displayIdFromConnectId(lastRemoteId);
+        if (displayId != _idController.id) {
           setState(() {
-            _idController.id = lastRemoteId;
+            _idController.id = displayId;
           });
         }
       });
@@ -99,7 +103,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
-    var id = _idController.id;
+    var id = connectIdToAdditionalServer(
+        _idController.id, _selectedAdditionalServerHost);
     connect(context, id);
   }
 
@@ -352,7 +357,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
       if (isWebDesktop)
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
-      w
+      w,
+      if (!isWeb)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: AdditionalServerSelector(
+            onChanged: (host) => _selectedAdditionalServerHost = host,
+          ),
+        ),
     ]);
     return Align(
         alignment: Alignment.topCenter,

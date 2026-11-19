@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/additional_server_selector.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
@@ -19,6 +20,7 @@ import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
+import '../../models/additional_server.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 
 class OnlineStatusWidget extends StatefulWidget {
@@ -215,6 +217,7 @@ class _ConnectionPageState extends State<ConnectionPage>
   Iterable<Peer> _autocompleteOpts = [];
 
   final _menuOpen = false.obs;
+  String? _selectedAdditionalServerHost;
 
   @override
   void initState() {
@@ -224,9 +227,10 @@ class _ConnectionPageState extends State<ConnectionPage>
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        final displayId = displayIdFromConnectId(lastRemoteId);
+        if (displayId != _idController.id) {
           setState(() {
-            _idController.id = lastRemoteId;
+            _idController.id = displayId;
           });
         }
       });
@@ -332,7 +336,8 @@ class _ConnectionPageState extends State<ConnectionPage>
       bool isViewCamera = false,
       bool isTerminal = false,
       bool isTcpTunneling = false}) {
-    var id = _idController.id;
+    var id = connectIdToAdditionalServer(
+        _idController.id, _selectedAdditionalServerHost);
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -348,7 +353,10 @@ class _ConnectionPageState extends State<ConnectionPage>
             bool isTcpTunneling = false}) =>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
+          proc: () => connect(
+              context,
+              connectIdToAdditionalServer(
+                  _idController.id, _selectedAdditionalServerHost),
               loginMethod: 'request-approval',
               isFileTransfer: isFileTransfer,
               isViewCamera: isViewCamera,
@@ -548,6 +556,10 @@ class _ConnectionPageState extends State<ConnectionPage>
                 )),
               ],
             ),
+            if (!isWeb)
+              AdditionalServerSelector(
+                onChanged: (host) => _selectedAdditionalServerHost = host,
+              ),
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [

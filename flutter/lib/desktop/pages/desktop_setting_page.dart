@@ -15,6 +15,7 @@ import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
+import 'package:flutter_hbb/models/additional_server.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -1930,6 +1931,18 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   icon: Icons.dns_outlined,
                   title: 'ID/Relay Server',
                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
+                ),
+              if (!hideServer &&
+                  !isWeb &&
+                  !isOptionFixed(additionalRendezvousServersOption))
+                listTile(
+                  icon: Icons.dns,
+                  title: 'Additional servers',
+                  showTooltip: true,
+                  tooltipMessage:
+                      'Additional servers use native TCP/UDP connections.',
+                  onTap: () => showAdditionalServerSettings(gFFI.dialogManager,
+                      onChanged: () => setState(() {})),
                 ),
               if (!hideProxy && !hideServer) divider,
               if (!hideProxy)
