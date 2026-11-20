@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -18,6 +19,50 @@ String _additionalServerStatusText(String? status) => switch (status) {
       'unsupported' => translate('Unsupported'),
       _ => '',
     };
+
+Future<T?> _readAdditionalServerClipboard<T>(T Function(String) decode) async {
+  try {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text == null || text.trim().isEmpty) {
+      showToast(translate('Clipboard is empty'));
+      return null;
+    }
+    return decode(text);
+  } on FormatException {
+    showToast(translate('Invalid server configuration'));
+  } on Exception {
+    showToast(translate('Failed'));
+  }
+  return null;
+}
+
+List<Widget> _additionalServerClipboardButtons({
+  required bool enabled,
+  required VoidCallback paste,
+  required String Function() encode,
+}) {
+  Future<void> copy() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: encode()));
+      showToast(translate('Export server configuration successfully'));
+    } on Exception {
+      showToast(translate('Failed'));
+    }
+  }
+
+  return [
+    IconButton(
+      tooltip: translate('Import server config'),
+      onPressed: enabled ? paste : null,
+      icon: const Icon(Icons.paste),
+    ),
+    IconButton(
+      tooltip: translate('Export Server Config'),
+      onPressed: enabled ? copy : null,
+      icon: const Icon(Icons.copy),
+    ),
+  ];
+}
 
 void showAdditionalServerSettings(OverlayDialogManager dialogManager,
     {VoidCallback? onChanged}) async {
@@ -44,9 +89,10 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
   }
 
   var isSaving = false;
-  dialogManager.show((setState, close, context) {
+  var isOpen = true;
+  await dialogManager.show((setState, close, context) {
     Future<bool> save(List<AdditionalServer> updated,
-        {bool rethrowError = false}) async {
+        {bool rethrowError = false, String? pastedConfig}) async {
       setState(() => isSaving = true);
       try {
         if (bind.mainIsOptionFixed(key: additionalRendezvousServersOption)) {
@@ -55,7 +101,8 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
         }
         await bind.mainSetOption(
           key: additionalRendezvousServersOption,
-          value: encodeAdditionalServers(updated),
+          // Rust validates the original clipboard JSON before canonicalizing it.
+          value: pastedConfig ?? encodeAdditionalServers(updated),
         );
         final raw =
             await bind.mainGetOption(key: additionalRendezvousServersOption);
@@ -96,6 +143,41 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
     Future<void> remove(int index) async {
       final next = [...servers]..removeAt(index);
       await save(next);
+    }
+
+    Future<void> paste() async {
+      if (isSaving) return;
+      setState(() => isSaving = true);
+      try {
+        final config = await _readAdditionalServerClipboard(
+          (text) => (source: text, servers: decodeAdditionalServers(text)),
+        );
+        if (!isOpen || config == null) return;
+        final updated = config.servers;
+        final replace = await dialogManager.show<bool>((_, close, __) {
+          return CustomAlertDialog(
+            title: Text(
+              '${translate('Replace')}: ${translate('Additional servers')}?',
+            ),
+            content: Text(
+              updated.isEmpty
+                  ? translate('No additional servers')
+                  : updated.map((server) => server.host).join('\n'),
+            ),
+            actions: [
+              dialogButton('Cancel', onPressed: close, isOutline: true),
+              dialogButton('Replace', onPressed: () => close(true)),
+            ],
+            onCancel: close,
+          );
+        }, backDismiss: true);
+        if (!isOpen || replace != true) return;
+        if (await save(updated, pastedConfig: config.source)) {
+          showToast(translate('Import server configuration successfully'));
+        }
+      } finally {
+        if (isOpen && isSaving) setState(() => isSaving = false);
+      }
     }
 
     return CustomAlertDialog(
@@ -166,11 +248,17 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
               ),
       ),
       actions: [
+        ..._additionalServerClipboardButtons(
+          enabled: !isSaving,
+          paste: paste,
+          encode: () => encodeAdditionalServers(servers),
+        ),
         dialogButton('Close',
             onPressed: isSaving ? null : close, isOutline: true),
       ],
     );
   });
+  isOpen = false;
 }
 
 Future<bool> _showAdditionalServerEditor(
@@ -183,9 +271,20 @@ Future<bool> _showAdditionalServerEditor(
   final keyController = TextEditingController(text: server?.key ?? '');
   var result = false;
   var isSaving = false;
+  var isOpen = true;
   var hostError = '';
   try {
     await dialogManager.show((setState, close, context) {
+      Future<void> paste() async {
+        final config =
+            await _readAdditionalServerClipboard(decodeAdditionalServerConfig);
+        if (!isOpen || isSaving || config == null) return;
+        hostController.text = config.host;
+        relayController.text = config.relay;
+        keyController.text = config.key;
+        setState(() => hostError = '');
+      }
+
       Future<void> submit() async {
         final host = hostController.text.trim();
         if (host.isEmpty) {
@@ -216,7 +315,23 @@ Future<bool> _showAdditionalServerEditor(
       }
 
       return CustomAlertDialog(
-        title: Text(translate(server == null ? 'Add server' : 'Edit server')),
+        title: Row(
+          children: [
+            Expanded(
+              child:
+                  Text(translate(server == null ? 'Add server' : 'Edit server')),
+            ),
+            ..._additionalServerClipboardButtons(
+              enabled: !isSaving,
+              paste: paste,
+              encode: () => encodeAdditionalServerConfig(
+                host: hostController.text,
+                relay: relayController.text,
+                key: keyController.text,
+              ),
+            ),
+          ],
+        ),
         content: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 320),
           child: Column(
@@ -252,6 +367,7 @@ Future<bool> _showAdditionalServerEditor(
       );
     });
   } finally {
+    isOpen = false;
     hostController.dispose();
     relayController.dispose();
     keyController.dispose();

@@ -67,6 +67,29 @@ List<AdditionalServer> decodeAdditionalServers(String value) {
 String encodeAdditionalServers(List<AdditionalServer> servers) =>
     jsonEncode(servers);
 
+AdditionalServer decodeAdditionalServerConfig(String value) {
+  final input = value.trim();
+  final json = input.startsWith('{')
+      ? input
+      : utf8.decode(
+          base64Decode(base64.normalize(input.split('').reversed.join())),
+          allowMalformed: true,
+        );
+  final decoded = jsonDecode(json);
+  if (decoded is Map<String, dynamic>) {
+    final server = AdditionalServer.fromJson(decoded);
+    if (server.host.trim().isNotEmpty) return server;
+  }
+  throw const FormatException('Invalid additional server');
+}
+
+String encodeAdditionalServerConfig({
+  required String host,
+  required String relay,
+  required String key,
+}) =>
+    jsonEncode({'host': host.trim(), 'relay': relay.trim(), 'key': key.trim()});
+
 String connectIdToAdditionalServer(String id, String? host) {
   if (host == null || host.isEmpty) return id;
   final remoteId = id.endsWith('/r') || id.endsWith(r'\r')
