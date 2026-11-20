@@ -29,6 +29,17 @@ void main() {
     ]);
   });
 
+  test('server status host keys normalize hostnames and IPv6 endpoints', () {
+    expect(canonicalizeAdditionalServerHost(' HBBS.Example.COM '),
+        'hbbs.example.com:21116');
+    expect(canonicalizeAdditionalServerHost('EDGE.Example:021118'),
+        'edge.example:21118');
+    expect(canonicalizeAdditionalServerHost('[2001:0DB8:0:0::1]'),
+        '[2001:db8::1]:21116');
+    expect(
+        canonicalizeAdditionalServerHost('2001:db8::1'), '[2001:db8::1]:21116');
+  });
+
   test('single server config accepts clipboard JSON and RustDesk share strings',
       () {
     final copied = encodeAdditionalServerConfig(

@@ -403,6 +403,9 @@ impl RendezvousMediator {
         check_zombie();
         let server = new_server();
         let additional_server = server.clone();
+        if let Err(error) = crate::server_profiles::sync_runtime_options() {
+            log::warn!("Failed to sync additional ID servers from profiles: {error:#}");
+        }
         tokio::spawn(async move {
             run_additional_servers(additional_server).await;
         });

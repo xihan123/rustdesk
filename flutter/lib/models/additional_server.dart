@@ -67,6 +67,83 @@ List<AdditionalServer> decodeAdditionalServers(String value) {
 String encodeAdditionalServers(List<AdditionalServer> servers) =>
     jsonEncode(servers);
 
+String canonicalizeAdditionalServerHost(String host) {
+  final value = host.trim();
+  if (value.isEmpty) return '';
+
+  String canonicalPort(String port) => int.tryParse(port)?.toString() ?? port;
+
+  String canonicalIpv6(String address) {
+    final lower = address.toLowerCase();
+    final halves = lower.split('::');
+    if (halves.length > 2 || lower.contains('.')) return lower;
+    final left = halves.first.isEmpty ? <String>[] : halves.first.split(':');
+    final right = halves.length == 1 || halves.last.isEmpty
+        ? <String>[]
+        : halves.last.split(':');
+    final groups = <int>[];
+    for (final part in [...left, ...right]) {
+      final group = int.tryParse(part, radix: 16);
+      if (part.isEmpty || part.length > 4 || group == null) return lower;
+      groups.add(group);
+    }
+    if (halves.length == 1 && groups.length != 8 ||
+        halves.length == 2 && groups.length >= 8) {
+      return lower;
+    }
+    final expanded = [
+      ...left.map((part) => int.parse(part, radix: 16)),
+      if (halves.length == 2) ...List<int>.filled(8 - groups.length, 0),
+      ...right.map((part) => int.parse(part, radix: 16)),
+    ];
+    var bestStart = -1;
+    var bestLength = 1;
+    for (var i = 0; i < expanded.length;) {
+      if (expanded[i] != 0) {
+        i++;
+        continue;
+      }
+      var end = i + 1;
+      while (end < expanded.length && expanded[end] == 0) {
+        end++;
+      }
+      if (end - i > bestLength) {
+        bestStart = i;
+        bestLength = end - i;
+      }
+      i = end;
+    }
+    final rendered = expanded.map((group) => group.toRadixString(16)).toList();
+    if (bestStart < 0) return rendered.join(':');
+    final before = rendered.take(bestStart).join(':');
+    final after = rendered.skip(bestStart + bestLength).join(':');
+    if (before.isEmpty && after.isEmpty) return '::';
+    if (before.isEmpty) return '::$after';
+    if (after.isEmpty) return '$before::';
+    return '$before::$after';
+  }
+
+  if (value.startsWith('[')) {
+    final end = value.indexOf(']');
+    if (end < 0) return value.toLowerCase();
+    final address = canonicalIpv6(value.substring(1, end));
+    final suffix = value.substring(end + 1);
+    final port = suffix.isEmpty
+        ? '21116'
+        : suffix.startsWith(':')
+            ? canonicalPort(suffix.substring(1))
+            : suffix;
+    return '[$address]:$port';
+  }
+
+  final colon = value.lastIndexOf(':');
+  if (colon >= 0 && value.indexOf(':') != colon) {
+    return '[${canonicalIpv6(value)}]:21116';
+  }
+  if (colon < 0) return '${value.toLowerCase()}:21116';
+  return '${value.substring(0, colon).toLowerCase()}:${canonicalPort(value.substring(colon + 1))}';
+}
+
 AdditionalServer decodeAdditionalServerConfig(String value) {
   final input = value.trim();
   final json = input.startsWith('{')

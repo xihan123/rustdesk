@@ -18,6 +18,16 @@ class _Binding extends Fake implements RustdeskImpl {
     'key': 'current-key',
     serverProfilesOption: jsonEncode([
       ServerProfile(
+        'Current',
+        ServerConfig(
+          idServer: 'current-server.example:21116',
+          relayServer: 'current-server.example:21117',
+          apiServer: 'https://api.current-server.example',
+          key: 'current-key',
+        ),
+      ),
+      ServerProfile('Default', ServerConfig()),
+      ServerProfile(
         'Office',
         ServerConfig(
           idServer: 'profile-server.example:21116',
@@ -132,6 +142,42 @@ void main() {
     final size = tester.getSize(surface.first);
     expect(size.width, lessThanOrEqualTo(360));
     expect(size.height, lessThanOrEqualTo(640));
+
+    dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+    await dialog;
+  });
+
+  testWidgets('only non-current explicit profiles can be disabled',
+      (tester) async {
+    await openApp(tester);
+    final dialogManager = OverlayDialogManager();
+    final dialog = showServerProfileSettings(dialogManager);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Current'), findsOneWidget);
+    expect(find.text('Default server'), findsOneWidget);
+    expect(
+        find.text('This profile is used only when selected.'), findsOneWidget);
+    expect(find.text('Enable'), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(find.ancestor(
+            of: find.byIcon(Icons.delete_outline).first,
+            matching: find.byType(IconButton),
+          ))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+
+    final saved = (jsonDecode(binding.options[serverProfilesOption]!) as List)
+        .cast<Map<String, dynamic>>();
+    final office = saved.singleWhere((profile) => profile['name'] == 'Office');
+    expect(office['enabled'], isFalse);
 
     dialogManager.dismissAll();
     await tester.pumpAndSettle();

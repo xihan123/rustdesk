@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/server_profile_status.dart';
 import 'package:flutter_hbb/models/server_profile.dart';
 
 Future<ServerConfig?> _readProfileClipboard() async {
@@ -107,6 +108,7 @@ Future<bool> _showServerProfileEditor(
               apiServer: api,
               key: keyController.text,
             ),
+            enabled: profile?.enabled ?? true,
           ));
           if (result) {
             saved = true;
@@ -282,7 +284,25 @@ Future<void> showServerProfileSettings(
       }
 
       Future<void> remove(int index) async {
+        if (index < 0 ||
+            index >= profiles.length ||
+            profiles[index].matches(current)) {
+          return;
+        }
         final next = [...profiles]..removeAt(index);
+        await save(next);
+      }
+
+      Future<void> setEnabled(int index, bool enabled) async {
+        if (index < 0 || index >= profiles.length) return;
+        final profile = profiles[index];
+        if (profile.config.idServer.trim().isEmpty ||
+            profile.matches(current) ||
+            profile.enabled == enabled) {
+          return;
+        }
+        final next = [...profiles];
+        next[index] = profile.copyWith(enabled: enabled);
         await save(next);
       }
 
@@ -314,42 +334,74 @@ Future<void> showServerProfileSettings(
             ),
           ],
         ),
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 500,
-            maxHeight: MediaQuery.sizeOf(context).height * .6,
-          ),
-          child: profiles.isEmpty
-              ? Text(translate('No server profiles'))
-              : SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ...profiles.asMap().entries.map((entry) {
-                        final index = entry.key;
-                        final profile = entry.value;
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(
-                                profile.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                profile.address,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                softWrap: true,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              Align(
-                                alignment: AlignmentDirectional.centerEnd,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
+        content: ServerProfileStatusView(
+          current: current,
+          refreshKey: profiles,
+          refreshInterval: const Duration(seconds: 5),
+          builder: (context, snapshot) => ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 500,
+              maxHeight: MediaQuery.sizeOf(context).height * .6,
+            ),
+            child: profiles.isEmpty
+                ? Text(translate('No server profiles'))
+                : SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ...profiles.asMap().entries.map((entry) {
+                          final index = entry.key;
+                          final profile = entry.value;
+                          final isCurrent = profile.matches(current);
+                          final isExplicit =
+                              profile.config.idServer.trim().isNotEmpty;
+                          final status = buildServerProfileStatusText(context,
+                              isExplicit ? snapshot.statusFor(profile) : null);
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  profile.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  profile.address,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: true,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                if (!isExplicit)
+                                  Text(
+                                    translate(
+                                        'This profile is used only when selected.'),
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                if (status != null) status,
+                                Wrap(
+                                  alignment: WrapAlignment.end,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 4,
+                                  runSpacing: 2,
                                   children: [
+                                    if (isExplicit && !isCurrent)
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(translate('Enable')),
+                                          Switch(
+                                            value: profile.enabled,
+                                            onChanged: isSaving
+                                                ? null
+                                                : (value) =>
+                                                    setEnabled(index, value),
+                                          ),
+                                        ],
+                                      ),
                                     IconButton(
                                       tooltip:
                                           translate('Export Server Config'),
@@ -368,23 +420,23 @@ Future<void> showServerProfileSettings(
                                     ),
                                     IconButton(
                                       tooltip: translate('Delete'),
-                                      onPressed: isSaving
+                                      onPressed: isSaving || isCurrent
                                           ? null
                                           : () => remove(index),
                                       icon: const Icon(Icons.delete_outline),
                                     ),
                                   ],
                                 ),
-                              ),
-                              if (index != profiles.length - 1)
-                                const Divider(height: 1),
-                            ],
-                          ),
-                        );
-                      }),
-                    ],
+                                if (index != profiles.length - 1)
+                                  const Divider(height: 1),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
                   ),
-                ),
+          ),
         ),
         actions: [
           dialogButton(

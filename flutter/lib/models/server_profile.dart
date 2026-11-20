@@ -33,7 +33,7 @@ bool canViewServerProfiles() =>
     bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y';
 
 class ServerProfile {
-  ServerProfile(this.name, this.config);
+  ServerProfile(this.name, this.config, {this.enabled = true});
 
   factory ServerProfile.fromJson(Map<String, dynamic> json) {
     final name = json['name'];
@@ -41,7 +41,9 @@ class ServerProfile {
     final relay = json['relay'];
     final api = json['api'];
     final key = json['key'];
-    if ([name, host, relay, api, key].any((value) => value is! String)) {
+    final enabled = json['enabled'] ?? true;
+    if ([name, host, relay, api, key].any((value) => value is! String) ||
+        enabled is! bool) {
       throw const FormatException('Invalid server profile');
     }
     return ServerProfile(
@@ -52,14 +54,17 @@ class ServerProfile {
         apiServer: api as String,
         key: key as String,
       ),
+      enabled: enabled,
     );
   }
 
   final String name;
   final ServerConfig config;
+  final bool enabled;
 
-  ServerProfile copyWith({String? name, ServerConfig? config}) =>
-      ServerProfile(name ?? this.name, config ?? this.config);
+  ServerProfile copyWith({String? name, ServerConfig? config, bool? enabled}) =>
+      ServerProfile(name ?? this.name, config ?? this.config,
+          enabled: enabled ?? this.enabled);
 
   String get label => name.trim().isEmpty ? address : name.trim();
 
@@ -72,12 +77,13 @@ class ServerProfile {
       config.apiServer == other.apiServer &&
       config.key == other.key;
 
-  Map<String, String> toJson() => {
+  Map<String, dynamic> toJson() => {
         'name': name,
         'host': config.idServer,
         'relay': config.relayServer,
         'api': config.apiServer,
         'key': config.key,
+        'enabled': enabled,
       };
 }
 
@@ -129,6 +135,7 @@ Future<({ServerConfig current, List<ServerProfile> profiles, bool migrated})>
               relayServer: server.relay,
               key: server.key,
             ),
+            enabled: server.enabled,
           ),
   ];
   return (current: current, profiles: profiles, migrated: false);

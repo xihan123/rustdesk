@@ -848,5 +848,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Add server profile", "添加服务器配置"),
         ("Edit server profile", "编辑服务器配置"),
         ("Switch between saved server configurations.", "切换已保存的服务器配置。"),
+        ("This profile is used only when selected.", "此配置仅在选中时使用。"),
     ].iter().cloned().collect();
 }

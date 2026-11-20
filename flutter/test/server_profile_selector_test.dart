@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/additional_server.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_profile.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,12 +29,19 @@ class _Binding extends Fake implements RustdeskImpl {
         key: 'edge-key',
       ),
     );
+    final hidden = ServerProfile(
+      'Hidden',
+      ServerConfig(idServer: 'hidden.example:21116'),
+      enabled: false,
+    );
     options.addAll({
       'custom-rendezvous-server': main.config.idServer,
       'relay-server': main.config.relayServer,
       'api-server': main.config.apiServer,
       'key': main.config.key,
-      serverProfilesOption: jsonEncode([main, edge]),
+      serverProfilesOption: jsonEncode([main, edge, hidden]),
+      additionalRendezvousServerStatusOption:
+          jsonEncode({'EDGE.EXAMPLE': 'online'}),
     });
   }
 
@@ -70,11 +78,14 @@ class _Binding extends Fake implements RustdeskImpl {
       options['api-server'] ?? '';
 
   @override
+  Future<String> mainGetConnectStatus({dynamic hint}) async => '{}';
+
+  @override
   Future<void> mainSetOption(
       {required String key, required String value, dynamic hint}) async {
     if (key == applyServerProfileOption) {
-      final profile = ServerProfile.fromJson(
-          jsonDecode(value) as Map<String, dynamic>);
+      final profile =
+          ServerProfile.fromJson(jsonDecode(value) as Map<String, dynamic>);
       applyAttempts.add(profile.name);
       if (failApply) throw StateError('simulated apply failure');
       options['custom-rendezvous-server'] = profile.config.idServer;
@@ -119,10 +130,12 @@ void main() {
     await tester.pumpAndSettle();
 
     final dropdown = find.byType(DropdownButton<int>);
-    final currentServerRow = find.descendant(
-      of: find.byType(ServerProfileSelector),
-      matching: find.byType(Row),
-    ).first;
+    final currentServerRow = find
+        .descendant(
+          of: find.byType(ServerProfileSelector),
+          matching: find.byType(Row),
+        )
+        .first;
     expect(dropdown, findsOneWidget);
     expect(tester.widget<DropdownButton<int>>(dropdown).value, 0);
     expect(
@@ -135,6 +148,8 @@ void main() {
 
     await tester.tap(dropdown);
     await tester.pumpAndSettle();
+    expect(find.text('Hidden'), findsNothing);
+    expect(find.text('Online'), findsWidgets);
     await tester.tap(find.text('Edge').last);
     await tester.pumpAndSettle();
 
