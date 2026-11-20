@@ -15,9 +15,9 @@ import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
-import 'package:flutter_hbb/models/additional_server.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
+import 'package:flutter_hbb/models/server_profile.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -27,6 +27,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/server_profile_dialog.dart';
 import '../../common/widgets/login.dart';
 
 const double _kTabWidth = 200;
@@ -1932,16 +1933,11 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   title: 'ID/Relay Server',
                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
                 ),
-              if (!hideServer &&
-                  !isWeb &&
-                  !isOptionFixed(additionalRendezvousServersOption))
+              if (!hideServer && canManageServerProfiles())
                 listTile(
                   icon: Icons.dns,
-                  title: 'Additional servers',
-                  showTooltip: true,
-                  tooltipMessage:
-                      'Additional servers use native TCP/UDP connections.',
-                  onTap: () => showAdditionalServerSettings(gFFI.dialogManager,
+                  title: 'Server profiles',
+                  onTap: () => showServerProfileSettings(gFFI.dialogManager,
                       onChanged: () => setState(() {})),
                 ),
               if (!hideProxy && !hideServer) divider,

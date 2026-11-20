@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
-import 'package:flutter_hbb/common/widgets/additional_server_selector.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -47,8 +47,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
   final TextEditingController _idEditingController = TextEditingController();
 
   final AllPeersLoader _allPeersLoader = AllPeersLoader();
-  String? _selectedAdditionalServerHost;
-
   StreamSubscription? _uniLinksSubscription;
 
   // https://github.com/flutter/flutter/issues/157244
@@ -103,9 +101,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
-    var id = connectIdToAdditionalServer(
-        _idController.id, _selectedAdditionalServerHost);
-    connect(context, id);
+    connect(context, _idController.id);
   }
 
   void onFocusChanged() {
@@ -359,11 +355,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
             .marginOnly(bottom: 10, top: 15, left: 12),
       w,
       if (!isWeb)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: AdditionalServerSelector(
-            onChanged: (host) => _selectedAdditionalServerHost = host,
-          ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16),
+          child: ServerProfileSelector(),
         ),
     ]);
     return Align(

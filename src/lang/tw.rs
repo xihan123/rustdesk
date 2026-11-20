@@ -840,5 +840,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Key", "金鑰"),
         ("Additional servers use native TCP/UDP connections.", "附加伺服器使用原生 TCP/UDP 連線。"),
         ("This setting is fixed by your administrator.", "此設定由管理員固定，無法變更。"),
+        ("Server profiles", "伺服器設定"),
+        ("Current server", "目前伺服器"),
+        ("No server profiles", "尚無伺服器設定"),
+        ("Select server profile", "選擇伺服器設定"),
+        ("Copy current", "複製目前設定"),
+        ("Add server profile", "新增伺服器設定"),
+        ("Edit server profile", "編輯伺服器設定"),
+        ("Switch between saved server configurations.", "切換已儲存的伺服器設定。"),
     ].iter().cloned().collect();
 }

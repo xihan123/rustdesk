@@ -999,6 +999,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = Some(Config::get_rendezvous_servers().join(","));
                 } else if name == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS {
                     value = Some(crate::rendezvous_mediator::additional_server_status_json());
+                } else if name == keys::OPTION_SERVER_PROFILES {
+                    value = Some(Config::get_option(keys::OPTION_SERVER_PROFILES));
                 } else if name == "fingerprint" {
                     value = if Config::get_key_confirmed() {
                         Some(crate::common::pk_to_fingerprint(Config::get_key_pair().1))
@@ -1022,6 +1024,49 @@ async fn handle(data: Data, stream: &mut Connection) {
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
             Some(value) => {
+                if name == keys::OPTION_SERVER_PROFILES || name == keys::OPTION_APPLY_SERVER_PROFILE
+                {
+                    let old_options = Config::get_options();
+                    let new_options = match crate::server_profiles::prepare_options(
+                        &name,
+                        &value,
+                        old_options.clone(),
+                    ) {
+                        Ok(options) => options,
+                        Err(error) => {
+                            allow_err!(
+                                stream
+                                    .send(&Data::SecurityConfigError(error.to_string()))
+                                    .await
+                            );
+                            return;
+                        }
+                    };
+                    let additional_servers_changed = old_options
+                        .get(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS)
+                        != new_options.get(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS);
+                    let server_settings_changed =
+                        crate::server_profiles::server_settings_changed(&old_options, &new_options);
+                    let _nat = CheckTestNatType::new();
+                    if let Err(error) =
+                        crate::trusted_devices::config::update_options(new_options).await
+                    {
+                        allow_err!(
+                            stream
+                                .send(&Data::SecurityConfigError(error.to_string()))
+                                .await
+                        );
+                        return;
+                    }
+                    if additional_servers_changed || server_settings_changed {
+                        RendezvousMediator::restart();
+                    }
+                    log::info!("server profile settings updated");
+                    let mut options = Config::get_options();
+                    options.remove(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS);
+                    allow_err!(stream.send(&Data::Options(Some(options))).await);
+                    return;
+                }
                 if name == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS {
                     allow_err!(stream.send(&Data::SecurityConfigError(
                         "Additional server status is read-only".to_owned(),
@@ -1834,9 +1879,28 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {
+    if name == keys::OPTION_SERVER_PROFILES || name == keys::OPTION_APPLY_SERVER_PROFILE {
+        return set_server_profile_option_async(name, value).await;
+    }
     let mut c = connect(1000, "").await?;
     c.send_config(name, value).await?;
     Ok(())
+}
+
+pub async fn set_server_profile_option_async(name: &str, value: String) -> ResultType<()> {
+    let mut c = connect(1000, "").await?;
+    c.send(&Data::Config((name.to_owned(), Some(value))))
+        .await?;
+    match c.next_timeout(1000).await? {
+        Some(Data::Options(Some(mut options))) => {
+            options.remove(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS);
+            Config::set_options(options);
+            crate::ui_interface::refresh_options();
+            Ok(())
+        }
+        Some(Data::SecurityConfigError(error)) => bail!(error),
+        Some(_) | None => bail!("The host did not confirm the server profile update"),
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]

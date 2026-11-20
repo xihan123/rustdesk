@@ -92,6 +92,9 @@ bool isSingleViewApp() {
 
 /// * debug or test only, DO NOT enable in release build
 bool isTest = false;
+final serverProfilesChanged = ValueNotifier<int>(0);
+
+void notifyServerProfilesChanged() => serverProfilesChanged.value++;
 
 typedef F = String Function(String);
 typedef FMethod = String Function(String, dynamic);
@@ -3685,6 +3688,7 @@ Future<bool> setServerConfig(
       gFFI.userModel.isLogin) {
     gFFI.userModel.logOut(apiServer: oldApiServer);
   }
+  notifyServerProfilesChanged();
   return true;
 }
 

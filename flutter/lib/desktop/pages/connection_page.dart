@@ -5,8 +5,8 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/additional_server_selector.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -217,8 +217,6 @@ class _ConnectionPageState extends State<ConnectionPage>
   Iterable<Peer> _autocompleteOpts = [];
 
   final _menuOpen = false.obs;
-  String? _selectedAdditionalServerHost;
-
   @override
   void initState() {
     super.initState();
@@ -336,9 +334,7 @@ class _ConnectionPageState extends State<ConnectionPage>
       bool isViewCamera = false,
       bool isTerminal = false,
       bool isTcpTunneling = false}) {
-    var id = connectIdToAdditionalServer(
-        _idController.id, _selectedAdditionalServerHost);
-    connect(context, id,
+    connect(context, _idController.id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
@@ -353,10 +349,7 @@ class _ConnectionPageState extends State<ConnectionPage>
             bool isTcpTunneling = false}) =>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(
-              context,
-              connectIdToAdditionalServer(
-                  _idController.id, _selectedAdditionalServerHost),
+          proc: () => connect(context, _idController.id,
               loginMethod: 'request-approval',
               isFileTransfer: isFileTransfer,
               isViewCamera: isViewCamera,
@@ -556,10 +549,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                 )),
               ],
             ),
-            if (!isWeb)
-              AdditionalServerSelector(
-                onChanged: (host) => _selectedAdditionalServerHost = host,
-              ),
+            if (!isWeb) const ServerProfileSelector(),
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [

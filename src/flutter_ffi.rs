@@ -1038,6 +1038,30 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
     if key == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS {
         hbb_common::bail!("Additional server status is read-only");
     }
+    if key == keys::OPTION_SERVER_PROFILES || key == keys::OPTION_APPLY_SERVER_PROFILE {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::set_config(&key, value);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let old_options = config::Config::get_options();
+            let new_options =
+                crate::server_profiles::prepare_options(&key, &value, old_options.clone())?;
+            let additional_servers_changed = old_options
+                .get(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS)
+                != new_options.get(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS);
+            let server_settings_changed =
+                crate::server_profiles::server_settings_changed(&old_options, &new_options);
+            crate::trusted_devices::config::set_options(new_options)?;
+            #[cfg(target_os = "android")]
+            if additional_servers_changed || server_settings_changed {
+                crate::rendezvous_mediator::RendezvousMediator::restart();
+            }
+            if additional_servers_changed || server_settings_changed {
+                crate::common::test_rendezvous_server();
+            }
+            return Ok(());
+        }
+    }
     if key == keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS {
         let canonical = base::config::additional_servers::canonicalize_additional_servers_with_primary_hosts(
             &value,
