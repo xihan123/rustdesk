@@ -353,7 +353,7 @@ pub fn additional_server_status_json() -> String {
                 statuses
                     .get(&server.host)
                     .map(String::as_str)
-                    .unwrap_or("offline")
+                    .unwrap_or("")
             };
             (server.host, status)
         })

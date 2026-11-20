@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
+import 'package:flutter_hbb/common/widgets/additional_server_list_tile.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/models/additional_server.dart';
@@ -90,7 +92,27 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
 
   var isSaving = false;
   var isOpen = true;
-  await dialogManager.show((setState, close, context) {
+  Timer? statusTimer;
+  Future<void> refreshStatuses(StateSetter setState) async {
+    try {
+      final rawStatuses =
+          await bind.mainGetOption(key: additionalRendezvousServerStatusOption);
+      final updated = rawStatuses.isEmpty
+          ? <String, String>{}
+          : (jsonDecode(rawStatuses) as Map<String, dynamic>)
+              .map((host, status) => MapEntry(host, status.toString()));
+      if (isOpen && !mapEquals(statuses, updated)) {
+        setState(() => statuses = updated);
+      }
+    } catch (error) {
+      debugPrint('Failed to refresh additional server status: $error');
+    }
+  }
+
+  final dialogFuture = dialogManager.show((setState, close, context) {
+    statusTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
+      unawaited(refreshStatuses(setState));
+    });
     Future<bool> save(List<AdditionalServer> updated,
         {bool rethrowError = false, String? pastedConfig}) async {
       setState(() => isSaving = true);
@@ -191,62 +213,37 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
           ),
         ],
       ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 360),
-        child: servers.isEmpty
-            ? Text(translate('No additional servers'))
-            : SizedBox(
-                width: 500,
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (var i = 0; i < servers.length; i++)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: Switch(
-                          value: servers[i].enabled,
-                          onChanged: isSaving
-                              ? null
-                              : (enabled) => save([
-                                    for (var j = 0; j < servers.length; j++)
-                                      if (i == j)
-                                        AdditionalServer(
-                                          host: servers[j].host,
-                                          relay: servers[j].relay,
-                                          key: servers[j].key,
-                                          enabled: enabled,
-                                        )
-                                      else
-                                        servers[j],
-                                  ]),
-                        ),
-                        title: Text(servers[i].host),
-                        subtitle: _additionalServerStatusText(
-                                    statuses[servers[i].host])
-                                .isEmpty
-                            ? null
-                            : Text(_additionalServerStatusText(
-                                statuses[servers[i].host])),
-                        trailing: Wrap(
-                          spacing: 0,
-                          children: [
-                            IconButton(
-                              tooltip: translate('Edit'),
-                              onPressed: isSaving ? null : () => edit(i),
-                              icon: const Icon(Icons.edit_outlined),
-                            ),
-                            IconButton(
-                              tooltip: translate('Delete'),
-                              onPressed: isSaving ? null : () => remove(i),
-                              icon: const Icon(Icons.delete_outline),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-      ),
+      content: servers.isEmpty
+          ? Text(translate('No additional servers'))
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < servers.length; i++)
+                  AdditionalServerListTile(
+                    host: servers[i].host,
+                    enabled: servers[i].enabled,
+                    statusLabel:
+                        _additionalServerStatusText(statuses[servers[i].host]),
+                    isSaving: isSaving,
+                    editTooltip: translate('Edit'),
+                    deleteTooltip: translate('Delete'),
+                    onEnabledChanged: (enabled) => save([
+                      for (var j = 0; j < servers.length; j++)
+                        if (i == j)
+                          AdditionalServer(
+                            host: servers[j].host,
+                            relay: servers[j].relay,
+                            key: servers[j].key,
+                            enabled: enabled,
+                          )
+                        else
+                          servers[j],
+                    ]),
+                    onEdit: () => edit(i),
+                    onDelete: () => remove(i),
+                  ),
+              ],
+            ),
       actions: [
         ..._additionalServerClipboardButtons(
           enabled: !isSaving,
@@ -256,9 +253,13 @@ void showAdditionalServerSettings(OverlayDialogManager dialogManager,
         dialogButton('Close',
             onPressed: isSaving ? null : close, isOutline: true),
       ],
+      preserveFocus: true,
     );
   });
-  isOpen = false;
+  await dialogFuture.whenComplete(() {
+    isOpen = false;
+    statusTimer?.cancel();
+  });
 }
 
 Future<bool> _showAdditionalServerEditor(
@@ -364,6 +365,7 @@ Future<bool> _showAdditionalServerEditor(
               onPressed: isSaving ? null : close, isOutline: true),
           dialogButton('OK', onPressed: isSaving ? null : submit),
         ],
+        preserveFocus: true,
       );
     });
   } finally {

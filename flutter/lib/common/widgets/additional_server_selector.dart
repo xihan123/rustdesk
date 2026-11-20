@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/additional_server.dart';
@@ -24,6 +26,8 @@ class _AdditionalServerSelectorState extends State<AdditionalServerSelector>
   Map<String, String> _statuses = {};
   String? _selectedHost;
   bool _loaded = false;
+  bool _isResumed = true;
+  Timer? _pollTimer;
 
   @override
   void initState() {
@@ -35,6 +39,8 @@ class _AdditionalServerSelectorState extends State<AdditionalServerSelector>
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     additionalServersChanged.removeListener(_refresh);
     super.dispose();
@@ -44,7 +50,13 @@ class _AdditionalServerSelectorState extends State<AdditionalServerSelector>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _load();
+    _isResumed = state == AppLifecycleState.resumed;
+    if (_isResumed) {
+      _load();
+    } else {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
   }
 
   Future<void> _load() async {
@@ -66,17 +78,36 @@ class _AdditionalServerSelectorState extends State<AdditionalServerSelector>
                     server.host == oldSelectedHost && server.enabled)
             ? oldSelectedHost
             : null;
-        setState(() {
-          _servers = servers;
-          _statuses = statuses;
-          _selectedHost = selectedHost;
-          _loaded = true;
-        });
+        _updatePolling(servers);
+        final serversChanged = encodeAdditionalServers(servers) !=
+            encodeAdditionalServers(_servers);
+        final statusesChanged = !mapEquals(statuses, _statuses);
+        final selectionChanged = oldSelectedHost != selectedHost;
+        if (!_loaded || serversChanged || statusesChanged || selectionChanged) {
+          setState(() {
+            _servers = servers;
+            _statuses = statuses;
+            _selectedHost = selectedHost;
+            _loaded = true;
+          });
+        }
         if (oldSelectedHost != selectedHost) widget.onChanged(selectedHost);
       }
     } catch (error) {
       debugPrint('Failed to load additional servers: $error');
-      if (mounted) setState(() => _loaded = true);
+      if (mounted && !_loaded) setState(() => _loaded = true);
+    }
+  }
+
+  void _updatePolling(List<AdditionalServer> servers) {
+    final shouldPoll =
+        !isWeb && _isResumed && servers.any((server) => server.enabled);
+    if (!shouldPoll) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    } else {
+      _pollTimer ??=
+          Timer.periodic(const Duration(seconds: 3), (_) => _load());
     }
   }
 
