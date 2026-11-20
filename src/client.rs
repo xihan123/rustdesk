@@ -475,14 +475,34 @@ impl Client {
             .as_ref()
             .map(|(_, _, server_key)| server_key.clone())
             .unwrap_or_default();
+        let current_server_selected = !explicitly_selected
+            && other_server.as_ref().map_or(false, |(_, host, server_key)| {
+                server_key.is_empty()
+                    && match (
+                        base::config::additional_servers::canonicalize_host(host),
+                        base::config::additional_servers::canonicalize_host(
+                            &Config::get_rendezvous_server(),
+                        ),
+                    ) {
+                        (Ok(host), Ok(current_server)) => host == current_server,
+                        _ => false,
+                    }
+            });
         let (peer, mut other_server, mut key, mut token) = if let Some((a, b, c)) =
             other_server.as_ref()
         {
-            (a.clone(), b.clone(), c.clone(), String::new())
+            if current_server_selected {
+                (a.clone(), b.clone(), key.to_owned(), token.to_owned())
+            } else {
+                (a.clone(), b.clone(), c.clone(), String::new())
+            }
         } else {
             (peer.to_owned(), String::new(), key.to_owned(), token.to_owned())
         };
         let mut additional_server = None;
+        if current_server_selected {
+            other_server.clear();
+        }
         if !other_server.is_empty() {
             let raw = Config::get_option(keys::OPTION_ADDITIONAL_RENDEZVOUS_SERVERS);
             let profiles = if raw.trim().is_empty() { "[]" } else { &raw };
@@ -3925,12 +3945,28 @@ impl LoginConfigHandler {
         password: Vec<u8>,
     ) -> Message {
         let my_id = Config::get_id();
-        let (my_id, pure_id) = if let Some((id, _, _)) = self.other_server.as_ref() {
-            let server = self
-                .additional_server_host
-                .clone()
-                .unwrap_or_else(Config::get_rendezvous_server);
-            (format!("{my_id}@{server}"), id.clone())
+        let (my_id, pure_id) = if let Some((id, server, key)) = self.other_server.as_ref() {
+            let is_current_server = !self.additional_server_selected
+                && self.additional_server_host.is_none()
+                && key.is_empty()
+                && match (
+                    base::config::additional_servers::canonicalize_host(server),
+                    base::config::additional_servers::canonicalize_host(
+                        &Config::get_rendezvous_server(),
+                    ),
+                ) {
+                    (Ok(server), Ok(current_server)) => server == current_server,
+                    _ => false,
+                };
+            if is_current_server {
+                (my_id, id.clone())
+            } else {
+                let server = self
+                    .additional_server_host
+                    .clone()
+                    .unwrap_or_else(Config::get_rendezvous_server);
+                (format!("{my_id}@{server}"), id.clone())
+            }
         } else {
             (my_id, self.id.clone())
         };
@@ -5483,13 +5519,15 @@ async fn hc_connection_(
 pub mod peer_online {
     use hbb_common::{
         anyhow::bail,
-        config::{Config, CONNECT_TIMEOUT, READ_TIMEOUT},
+        config::{Config, CONNECT_TIMEOUT, READ_TIMEOUT, RENDEZVOUS_SERVERS},
+        futures::future::{join_all, BoxFuture, FutureExt},
         log,
         rendezvous_proto::*,
         sleep,
         socket_client::connect_tcp,
         ResultType, Stream,
     };
+    use std::collections::{HashMap, HashSet};
 
     pub async fn query_online_states<F: FnOnce(Vec<String>, Vec<String>)>(ids: Vec<String>, f: F) {
         let test = false;
@@ -5499,36 +5537,143 @@ pub mod peer_online {
             let offlines = onlines.drain((onlines.len() / 2)..).collect();
             f(onlines, offlines)
         } else {
-            let query_timeout = std::time::Duration::from_millis(3_000);
-            match query_online_states_(&ids, query_timeout).await {
-                Ok((onlines, offlines)) => {
-                    f(onlines, offlines);
-                }
-                Err(e) => {
-                    log::debug!("query onlines, {}", &e);
+            let mut primary_ids = Vec::new();
+            let mut routed_ids: HashMap<String, Vec<(String, String)>> = HashMap::new();
+            let mut offlines = Vec::new();
+            for id in ids {
+                match routed_online_id(&id) {
+                    Ok(Some((host, query_id))) => {
+                        routed_ids.entry(host).or_default().push((id, query_id));
+                    }
+                    Ok(None) => primary_ids.push(id),
+                    Err(_) => {
+                        log::trace!("Failed to route an invalid online state query");
+                        offlines.push(id);
+                    }
                 }
             }
+
+            // Keep the existing default-server request and error handling unchanged when all IDs
+            // belong to it.
+            if routed_ids.is_empty() && offlines.is_empty() {
+                let query_timeout = std::time::Duration::from_millis(3_000);
+                match query_online_states_(&primary_ids, query_timeout, None).await {
+                    Ok((onlines, offlines)) => f(onlines, offlines),
+                    Err(e) => log::debug!("query onlines, {}", &e),
+                }
+                return;
+            }
+
+            let query_timeout = std::time::Duration::from_millis(3_000);
+            let mut queries: Vec<BoxFuture<'static, (Vec<String>, Vec<String>)>> = Vec::new();
+            if !primary_ids.is_empty() {
+                queries.push(
+                    async move {
+                        match query_online_states_(&primary_ids, query_timeout, None).await {
+                            Ok(result) => result,
+                            Err(error) => {
+                                log::trace!("query onlines, {}", &error);
+                                (Vec::new(), primary_ids)
+                            }
+                        }
+                    }
+                    .boxed(),
+                );
+            }
+            for (host, peers) in routed_ids {
+                queries.push(
+                    async move {
+                        let query_ids: Vec<_> =
+                            peers.iter().map(|(_, query_id)| query_id.clone()).collect();
+                        match query_online_states_(&query_ids, query_timeout, Some(&host)).await {
+                            Ok((onlines, _)) => map_routed_online_states(&peers, &onlines),
+                            Err(error) => {
+                                log::trace!("query onlines at {host}, {error}");
+                                (Vec::new(), peers.into_iter().map(|(id, _)| id).collect())
+                            }
+                        }
+                    }
+                    .boxed(),
+                );
+            }
+
+            let mut onlines = Vec::new();
+            for (group_onlines, group_offlines) in join_all(queries).await {
+                onlines.extend(group_onlines);
+                offlines.extend(group_offlines);
+            }
+            f(onlines, offlines);
         }
     }
 
-    async fn create_online_stream() -> ResultType<Stream> {
-        let (rendezvous_server, _servers, _contained) =
-            crate::get_rendezvous_server(READ_TIMEOUT).await;
-        let tmp: Vec<&str> = rendezvous_server.split(":").collect();
-        if tmp.len() != 2 {
-            bail!("Invalid server address: {}", rendezvous_server);
+    fn routed_online_id(id: &str) -> ResultType<Option<(String, String)>> {
+        let Some((peer_id, server)) = id.split_once('@') else {
+            return Ok(None);
+        };
+        let server = server.split_once('?').map_or(server, |(server, _)| server);
+        if peer_id.is_empty() || server.is_empty() {
+            bail!("Invalid routed peer ID: {id}");
         }
-        let port: u16 = tmp[1].parse()?;
-        if port == 0 {
-            bail!("Invalid server address: {}", rendezvous_server);
+        let host = if server == "public" {
+            RENDEZVOUS_SERVERS[0].to_owned()
+        } else {
+            server.to_owned()
+        };
+        let host = base::config::additional_servers::canonicalize_host(&host)?;
+        Ok(Some((
+            host,
+            crate::ui_interface::handle_relay_id(peer_id).to_owned(),
+        )))
+    }
+
+    fn online_server_address(server: &str) -> ResultType<String> {
+        let server = base::config::additional_servers::canonicalize_host(server)?;
+        if !hbb_common::socket_client::split_host_port(&server).is_some_and(|(_, port)| port > 1) {
+            bail!("Invalid server address: {server}");
         }
-        let online_server = format!("{}:{}", tmp[0], port - 1);
+        Ok(crate::increase_port(server, -1))
+    }
+
+    fn map_routed_online_states(
+        peers: &[(String, String)],
+        online_ids: &[String],
+    ) -> (Vec<String>, Vec<String>) {
+        let online_ids: HashSet<_> = online_ids.iter().map(String::as_str).collect();
+        let mut onlines = Vec::new();
+        let mut offlines = Vec::new();
+        for (id, query_id) in peers {
+            if online_ids.contains(query_id.as_str()) {
+                onlines.push(id.clone());
+            } else {
+                offlines.push(id.clone());
+            }
+        }
+        (onlines, offlines)
+    }
+
+    async fn create_online_stream(server: Option<&str>) -> ResultType<Stream> {
+        let online_server = if let Some(server) = server {
+            online_server_address(server)?
+        } else {
+            let (rendezvous_server, _servers, _contained) =
+                crate::get_rendezvous_server(READ_TIMEOUT).await;
+            let tmp: Vec<&str> = rendezvous_server.split(":").collect();
+            if tmp.len() != 2 {
+                bail!("Invalid server address: {}", rendezvous_server);
+            }
+            let port: u16 = tmp[1].parse()?;
+            if port == 0 {
+                bail!("Invalid server address: {}", rendezvous_server);
+            }
+            format!("{}:{}", tmp[0], port - 1)
+        };
         connect_tcp(online_server, CONNECT_TIMEOUT).await
     }
 
     async fn query_online_states_(
         ids: &Vec<String>,
         timeout: std::time::Duration,
+        server: Option<&str>,
     ) -> ResultType<(Vec<String>, Vec<String>)> {
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_online_request(OnlineRequest {
@@ -5537,10 +5682,14 @@ pub mod peer_online {
             ..Default::default()
         });
 
-        let mut socket = match create_online_stream().await {
+        let mut socket = match create_online_stream(server).await {
             Ok(s) => s,
             Err(e) => {
-                log::debug!("Failed to create peers online stream, {e}");
+                if server.is_some() {
+                    log::trace!("Failed to create peers online stream, {e}");
+                } else {
+                    log::debug!("Failed to create peers online stream, {e}");
+                }
                 return Ok((vec![], ids.clone()));
             }
         };
@@ -5549,7 +5698,11 @@ pub mod peer_online {
         // we may face the following error:
         // An established connection was aborted by the software in your host machine. (os error 10053)
         if let Err(e) = socket.send(&msg_out).await {
-            log::debug!("Failed to send peers online states query, {e}");
+            if server.is_some() {
+                log::trace!("Failed to send peers online states query, {e}");
+            } else {
+                log::debug!("Failed to send peers online states query, {e}");
+            }
             return Ok((vec![], ids.clone()));
         }
         // Retry for 2 times to get the online response
@@ -5598,8 +5751,51 @@ pub mod peer_online {
 
     #[cfg(test)]
     mod tests {
+        use super::{
+            map_routed_online_states, online_server_address, query_online_states, routed_online_id,
+        };
         use crate::client::Client;
-        use hbb_common::rendezvous_proto::IceCandidate;
+        use hbb_common::{
+            protobuf::Message as _,
+            rendezvous_proto::{
+                rendezvous_message, IceCandidate, OnlineRequest, OnlineResponse, RendezvousMessage,
+            },
+            tcp::FramedStream,
+        };
+
+        async fn online_server_stub(
+            states: Vec<u8>,
+        ) -> (
+            String,
+            hbb_common::tokio::sync::oneshot::Receiver<Vec<String>>,
+        ) {
+            let listener = hbb_common::tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap();
+            let online_port = listener.local_addr().unwrap().port();
+            let server = format!("127.0.0.1:{}", online_port + 1);
+            let (tx, rx) = hbb_common::tokio::sync::oneshot::channel();
+            hbb_common::tokio::spawn(async move {
+                let (stream, addr) = listener.accept().await.unwrap();
+                let mut stream = FramedStream::from(stream, addr);
+                let bytes = stream.next_timeout(3_000).await.unwrap().unwrap();
+                let request = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+                let Some(rendezvous_message::Union::OnlineRequest(OnlineRequest { peers, .. })) =
+                    request.union
+                else {
+                    panic!("expected an online request");
+                };
+                tx.send(peers).ok();
+
+                let mut response = RendezvousMessage::new();
+                response.set_online_response(OnlineResponse {
+                    states: states.into(),
+                    ..Default::default()
+                });
+                stream.send(&response).await.unwrap();
+            });
+            (server, rx)
+        }
 
         #[test]
         fn accepts_webrtc_ice_by_session_key_only() {
@@ -5611,6 +5807,69 @@ pub mod peer_online {
 
             assert!(Client::is_expected_webrtc_ice_candidate(&ice, "session-a"));
             assert!(!Client::is_expected_webrtc_ice_candidate(&ice, "session-b"));
+        }
+
+        #[test]
+        fn routed_online_results_keep_duplicate_ids_separate_by_server() {
+            let first_id = "123456789/r@first.example?key=first-key";
+            let second_id = "123456789@second.example?additional=1";
+            let (first_host, first_query_id) = routed_online_id(first_id).unwrap().unwrap();
+            let (second_host, second_query_id) = routed_online_id(second_id).unwrap().unwrap();
+
+            assert_eq!(first_host, "first.example:21116");
+            assert_eq!(second_host, "second.example:21116");
+            assert_eq!(first_query_id, "123456789");
+            assert_eq!(second_query_id, "123456789");
+            assert_eq!(
+                online_server_address(&first_host).unwrap(),
+                "first.example:21115"
+            );
+            assert_eq!(
+                online_server_address("[2001:db8::1]").unwrap(),
+                "[2001:db8::1]:21115"
+            );
+
+            let first_result = map_routed_online_states(
+                &[(first_id.to_owned(), first_query_id)],
+                &["123456789".to_owned()],
+            );
+            let second_result =
+                map_routed_online_states(&[(second_id.to_owned(), second_query_id)], &[]);
+            assert_eq!(first_result.0, vec![first_id]);
+            assert_eq!(second_result.0, Vec::<String>::new());
+            assert_eq!(second_result.1, vec![second_id]);
+        }
+
+        #[tokio::test]
+        async fn online_queries_preserve_full_ids_and_isolate_server_failures() {
+            let (first_server, first_peers) = online_server_stub(vec![0x80]).await;
+            let (second_server, second_peers) = online_server_stub(vec![0x00]).await;
+            let failed_listener = hbb_common::tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap();
+            let failed_port = failed_listener.local_addr().unwrap().port();
+            drop(failed_listener);
+            let failed_server = format!("127.0.0.1:{}", failed_port + 1);
+
+            let first_id = format!("123456789@{first_server}?additional=1");
+            let second_id = format!("123456789/r@{second_server}?additional=1");
+            let failed_id = format!("123456789@{failed_server}?additional=1");
+            let (tx, rx) = hbb_common::tokio::sync::oneshot::channel();
+            query_online_states(
+                vec![first_id.clone(), second_id.clone(), failed_id.clone()],
+                move |onlines, offlines| {
+                    tx.send((onlines, offlines)).ok();
+                },
+            )
+            .await;
+
+            assert_eq!(first_peers.await.unwrap(), vec!["123456789"]);
+            assert_eq!(second_peers.await.unwrap(), vec!["123456789"]);
+            let (onlines, offlines) = rx.await.unwrap();
+            assert_eq!(onlines, vec![first_id]);
+            assert_eq!(offlines.len(), 2);
+            assert!(offlines.contains(&second_id));
+            assert!(offlines.contains(&failed_id));
         }
     }
 }

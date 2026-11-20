@@ -18,6 +18,7 @@ import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/additional_server.dart';
 import '../../models/platform_model.dart';
+import '../../models/server_profile.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -100,8 +101,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect() {
-    connect(context, _idController.id);
+  Future<void> onConnect() async {
+    final id = await connectIdToCurrentServerProfile(_idController.id);
+    if (!mounted) return;
+    await connect(context, id);
   }
 
   void onFocusChanged() {

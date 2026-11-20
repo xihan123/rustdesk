@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/models/server_profile.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_manager/window_manager.dart';
@@ -329,12 +330,14 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect(
+  Future<void> onConnect(
       {bool isFileTransfer = false,
       bool isViewCamera = false,
       bool isTerminal = false,
-      bool isTcpTunneling = false}) {
-    connect(context, _idController.id,
+      bool isTcpTunneling = false}) async {
+    final id = await connectIdToCurrentServerProfile(_idController.id);
+    if (!mounted) return;
+    await connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
@@ -349,12 +352,17 @@ class _ConnectionPageState extends State<ConnectionPage>
             bool isTcpTunneling = false}) =>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
-              loginMethod: 'request-approval',
-              isFileTransfer: isFileTransfer,
-              isViewCamera: isViewCamera,
-              isTerminal: isTerminal,
-              isTcpTunneling: isTcpTunneling),
+          proc: () async {
+            final id =
+                await connectIdToCurrentServerProfile(_idController.id);
+            if (!mounted) return;
+            await connect(context, id,
+                loginMethod: 'request-approval',
+                isFileTransfer: isFileTransfer,
+                isViewCamera: isViewCamera,
+                isTerminal: isTerminal,
+                isTcpTunneling: isTcpTunneling);
+          },
           padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
           dismissOnClicked: true,
         );

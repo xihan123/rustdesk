@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import '../common.dart';
 import '../consts.dart';
 import 'additional_server.dart';
@@ -139,6 +141,32 @@ Future<({ServerConfig current, List<ServerProfile> profiles, bool migrated})>
           ),
   ];
   return (current: current, profiles: profiles, migrated: false);
+}
+
+Future<String> connectIdToCurrentServerProfile(String id) async {
+  if (id.isEmpty) return id;
+  if (connectIdToAdditionalServer(id, 'profile-check') == id) return id;
+  try {
+    final result = await loadServerProfiles();
+    final enabledProfiles =
+        result.profiles.where((profile) => profile.enabled).toList();
+    final host = result.current.idServer.trim();
+    if (!result.migrated ||
+        enabledProfiles.map((profile) => profile.config.idServer).toSet().length <=
+            1 ||
+        !enabledProfiles.any((profile) => profile.matches(result.current)) ||
+        host.isEmpty) {
+      return id;
+    }
+    final routed = connectIdToAdditionalServer(id, host);
+    const marker = '?additional=1';
+    return routed.endsWith(marker)
+        ? routed.substring(0, routed.length - marker.length)
+        : routed;
+  } catch (error) {
+    debugPrint('Failed to associate peer with the current server profile: $error');
+    return id;
+  }
 }
 
 Future<void> saveServerProfiles(List<ServerProfile> profiles) async {

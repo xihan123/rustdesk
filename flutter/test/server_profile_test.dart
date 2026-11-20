@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/additional_server.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -57,5 +59,88 @@ void main() {
     final legacy = loaded.profiles.singleWhere(
         (profile) => profile.config.idServer == 'edge.example:21116');
     expect(legacy.enabled, isFalse);
+  });
+
+  test('manual IDs use the selected saved profile host', () async {
+    final profiles = jsonEncode([
+      {
+        'name': 'Default',
+        'host': '',
+        'relay': '',
+        'api': '',
+        'key': '',
+      },
+      {...profileJson, 'name': 'A', 'host': 'a.example:21116'},
+      {...profileJson, 'name': 'B', 'host': 'b.example:21116'},
+    ]);
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'a.example:21116',
+      serverProfilesOption: profiles,
+    }));
+
+    expect(await connectIdToCurrentServerProfile('123456789'),
+        '123456789@a.example:21116');
+
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'b.example:21116',
+      serverProfilesOption: profiles,
+    }));
+    expect(await connectIdToCurrentServerProfile('123456789'),
+        '123456789@b.example:21116');
+  });
+
+  test('default and one custom profile enable scoped manual IDs', () async {
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'a.example:21116',
+      serverProfilesOption: jsonEncode([
+        {
+          'name': 'Default',
+          'host': '',
+          'relay': '',
+          'api': '',
+          'key': '',
+        },
+        {...profileJson, 'name': 'A', 'host': 'a.example:21116'},
+      ]),
+    }));
+
+    expect(await connectIdToCurrentServerProfile('123456789'),
+        '123456789@a.example:21116');
+  });
+
+  test('manual ID association leaves explicit, direct, and unconfigured IDs',
+      () async {
+    const profiles = '[{"name":"A","host":"a.example:21116",'
+        '"relay":"","api":"","key":""},'
+        '{"name":"B","host":"b.example:21116",'
+        '"relay":"","api":"","key":""}]';
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'a.example:21116',
+      serverProfilesOption: profiles,
+    }));
+
+    for (final id in [
+      '123456789@external.example',
+      '123456789?key=abc',
+      '192.168.1.10',
+      '192.168.1.10:21116',
+    ]) {
+      expect(await connectIdToCurrentServerProfile(id), id);
+    }
+
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'unsaved.example:21116',
+      serverProfilesOption: profiles,
+    }));
+    expect(await connectIdToCurrentServerProfile('123456789'), '123456789');
+
+    platformFFI.setBindingForTesting(_ProfileBinding({
+      'custom-rendezvous-server': 'a.example:21116',
+      serverProfilesOption: '',
+      additionalRendezvousServersOption: encodeAdditionalServers(const [
+        AdditionalServer(host: 'b.example:21116'),
+      ]),
+    }));
+    expect(await connectIdToCurrentServerProfile('123456789'), '123456789');
   });
 }
