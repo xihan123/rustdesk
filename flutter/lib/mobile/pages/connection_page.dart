@@ -4,6 +4,7 @@ import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -15,7 +16,9 @@ import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
+import '../../models/additional_server.dart';
 import '../../models/platform_model.dart';
+import '../../models/server_profile.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -45,7 +48,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
   final TextEditingController _idEditingController = TextEditingController();
 
   final AllPeersLoader _allPeersLoader = AllPeersLoader();
-
   StreamSubscription? _uniLinksSubscription;
 
   // https://github.com/flutter/flutter/issues/157244
@@ -67,9 +69,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        final displayId = displayIdFromConnectId(lastRemoteId);
+        if (displayId != _idController.id) {
           setState(() {
-            _idController.id = lastRemoteId;
+            _idController.id = displayId;
           });
         }
       });
@@ -98,9 +101,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect() {
-    var id = _idController.id;
-    connect(context, id);
+  Future<void> onConnect() async {
+    final id = await connectIdToCurrentServerProfile(_idController.id);
+    if (!mounted) return;
+    await connect(context, id);
   }
 
   void onFocusChanged() {
@@ -352,7 +356,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
       if (isWebDesktop)
         getConnectionPageTitle(context, true)
             .marginOnly(bottom: 10, top: 15, left: 12),
-      w
+      w,
+      if (!isWeb)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16),
+          child: ServerProfileSelector(),
+        ),
     ]);
     return Align(
         alignment: Alignment.topCenter,

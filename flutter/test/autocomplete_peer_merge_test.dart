@@ -64,4 +64,26 @@ void main() {
     expect(displayedOptions.single.online, isTrue);
     await Future.delayed(Duration(milliseconds: 2));
   });
+
+  test('online callback keeps same peer IDs on different servers separate',
+      () async {
+    final loader = AllPeersLoader(
+      queryOnlines: (ids) async {},
+      queryOnlineDebounce: Duration(milliseconds: 1),
+    );
+    final displayedOptions = [
+      _peer(id: '123456789@first.example:21116?additional=1'),
+      _peer(id: '123456789@second.example:21116?additional=1'),
+    ];
+
+    loader.queryOnlines(displayedOptions);
+    loader.updateOnlineStateForTesting({
+      'onlines': displayedOptions.first.id,
+      'offlines': '',
+    });
+
+    expect(displayedOptions.first.online, isTrue);
+    expect(displayedOptions.last.online, isFalse);
+    await Future.delayed(Duration(milliseconds: 2));
+  });
 }

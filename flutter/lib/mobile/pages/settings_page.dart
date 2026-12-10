@@ -16,6 +16,8 @@ import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
+import '../../models/server_profile.dart';
+import '../../common/widgets/server_profile_dialog.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
@@ -775,6 +777,18 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     _isUsingPublicServer = await bind.mainIsUsingPublicServer();
                     setState(callback);
                   });
+                }),
+          if (!disabledSettings &&
+              !_hideNetwork &&
+              !_hideServer &&
+              canManageServerProfiles())
+            SettingsTile(
+                title: Text(translate('Server profiles')),
+                leading: Icon(Icons.dns),
+                description: Text(
+                    translate('Switch between saved server configurations.')),
+                onPressed: (context) {
+                  showServerProfileSettings(gFFI.dialogManager);
                 }),
           if (!_hideNetwork && !_hideProxy)
             SettingsTile(

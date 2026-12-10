@@ -17,6 +17,18 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
   @override
   bool isDisableGroupPanel({dynamic hint}) => true;
   @override
+  bool mainIsInstalled({dynamic hint}) => false;
+  @override
+  bool isDisableSettings({dynamic hint}) => false;
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+  @override
+  Future<String> mainGetOption({required String key, dynamic hint}) async =>
+      key == 'additional-rendezvous-server-status' ? '{}' : '';
+  @override
+  Future<String> mainGetConnectStatus({dynamic hint}) async =>
+      '{"status_num": -1}';
+  @override
   bool mainIsOptionFixed({required String key, dynamic hint}) => false;
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';

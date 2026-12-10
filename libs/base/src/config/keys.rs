@@ -77,6 +77,10 @@ pub const OPTION_APPROVE_MODE: &str = "approve-mode";
 pub const OPTION_VERIFICATION_METHOD: &str = "verification-method";
 pub const OPTION_TEMPORARY_PASSWORD_LENGTH: &str = "temporary-password-length";
 pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
+pub const OPTION_ADDITIONAL_RENDEZVOUS_SERVERS: &str = "additional-rendezvous-servers";
+pub const OPTION_ADDITIONAL_RENDEZVOUS_SERVER_STATUS: &str = "additional-rendezvous-server-status";
+pub const OPTION_SERVER_PROFILES: &str = "server-profiles";
+pub const OPTION_APPLY_SERVER_PROFILE: &str = "apply-server-profile";
 pub const OPTION_API_SERVER: &str = "api-server";
 pub const OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS: &str = "api-idle-heartbeat-interval-seconds";
 pub const OPTION_KEY: &str = "key";
@@ -336,6 +340,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_PROXY_USERNAME,
     OPTION_PROXY_PASSWORD,
     OPTION_CUSTOM_RENDEZVOUS_SERVER,
+    OPTION_ADDITIONAL_RENDEZVOUS_SERVERS,
     OPTION_API_SERVER,
     OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS,
     OPTION_KEY,

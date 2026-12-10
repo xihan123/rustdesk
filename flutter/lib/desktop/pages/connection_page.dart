@@ -6,9 +6,11 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/server_profile_selector.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/models/server_profile.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_manager/window_manager.dart';
@@ -19,6 +21,7 @@ import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
+import '../../models/additional_server.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 
 class OnlineStatusWidget extends StatefulWidget {
@@ -215,7 +218,6 @@ class _ConnectionPageState extends State<ConnectionPage>
   Iterable<Peer> _autocompleteOpts = [];
 
   final _menuOpen = false.obs;
-
   @override
   void initState() {
     super.initState();
@@ -224,9 +226,10 @@ class _ConnectionPageState extends State<ConnectionPage>
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        final displayId = displayIdFromConnectId(lastRemoteId);
+        if (displayId != _idController.id) {
           setState(() {
-            _idController.id = lastRemoteId;
+            _idController.id = displayId;
           });
         }
       });
@@ -327,13 +330,14 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect(
+  Future<void> onConnect(
       {bool isFileTransfer = false,
       bool isViewCamera = false,
       bool isTerminal = false,
-      bool isTcpTunneling = false}) {
-    var id = _idController.id;
-    connect(context, id,
+      bool isTcpTunneling = false}) async {
+    final id = await connectIdToCurrentServerProfile(_idController.id);
+    if (!mounted) return;
+    await connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
@@ -348,12 +352,17 @@ class _ConnectionPageState extends State<ConnectionPage>
             bool isTcpTunneling = false}) =>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
-              loginMethod: 'request-approval',
-              isFileTransfer: isFileTransfer,
-              isViewCamera: isViewCamera,
-              isTerminal: isTerminal,
-              isTcpTunneling: isTcpTunneling),
+          proc: () async {
+            final id =
+                await connectIdToCurrentServerProfile(_idController.id);
+            if (!mounted) return;
+            await connect(context, id,
+                loginMethod: 'request-approval',
+                isFileTransfer: isFileTransfer,
+                isViewCamera: isViewCamera,
+                isTerminal: isTerminal,
+                isTcpTunneling: isTcpTunneling);
+          },
           padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
           dismissOnClicked: true,
         );
@@ -550,6 +559,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                 )),
               ],
             ),
+            if (!isWeb) const ServerProfileSelector(),
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [

@@ -39,6 +39,7 @@ import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
+import 'models/additional_server.dart';
 import 'models/platform_model.dart';
 
 import 'package:flutter_hbb/native/win32.dart'
@@ -91,6 +92,9 @@ bool isSingleViewApp() {
 
 /// * debug or test only, DO NOT enable in release build
 bool isTest = false;
+final serverProfilesChanged = ValueNotifier<int>(0);
+
+void notifyServerProfilesChanged() => serverProfilesChanged.value++;
 
 typedef F = String Function(String);
 typedef FMethod = String Function(String, dynamic);
@@ -1068,7 +1072,8 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentPadding,
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.onSubmit,
-      this.onCancel})
+      this.onCancel,
+      this.preserveFocus = false})
       : super(key: key);
 
   final Widget? title;
@@ -1079,14 +1084,18 @@ class CustomAlertDialog extends StatelessWidget {
   final BoxConstraints contentBoxConstraints;
   final Function()? onSubmit;
   final Function()? onCancel;
+  final bool preserveFocus;
 
   @override
   Widget build(BuildContext context) {
-    // request focus
-    FocusScopeNode scopeNode = FocusScopeNode();
-    Future.delayed(Duration.zero, () {
-      if (!scopeNode.hasFocus) scopeNode.requestFocus();
-    });
+    // Keep the legacy focus behavior unless a dialog owns editable fields that
+    // must survive parent rebuilds.
+    final FocusScopeNode? scopeNode = preserveFocus ? null : FocusScopeNode();
+    if (scopeNode != null) {
+      Future.delayed(Duration.zero, () {
+        if (!scopeNode.hasFocus) scopeNode.requestFocus();
+      });
+    }
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
@@ -1107,7 +1116,7 @@ class CustomAlertDialog extends StatelessWidget {
           return KeyEventResult.handled;
         } else if (key.logicalKey == LogicalKeyboardKey.tab) {
           if (key is RawKeyDownEvent) {
-            scopeNode.nextFocus();
+            node.nextFocus();
             tabTapped = true;
           }
           return KeyEventResult.handled;
@@ -2615,11 +2624,11 @@ connect(BuildContext context, String id,
     try {
       if (Get.isRegistered<IDTextEditingController>()) {
         final idController = Get.find<IDTextEditingController>();
-        idController.text = formatID(id);
+        idController.text = formatID(displayIdFromConnectId(id));
       }
       if (Get.isRegistered<TextEditingController>()) {
         final fieldTextEditingController = Get.find<TextEditingController>();
-        fieldTextEditingController.text = formatID(id);
+        fieldTextEditingController.text = formatID(displayIdFromConnectId(id));
       }
     } catch (_) {}
   }
@@ -3679,6 +3688,7 @@ Future<bool> setServerConfig(
       gFFI.userModel.isLogin) {
     gFFI.userModel.logOut(apiServer: oldApiServer);
   }
+  notifyServerProfilesChanged();
   return true;
 }
 

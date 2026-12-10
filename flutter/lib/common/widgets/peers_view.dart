@@ -21,6 +21,14 @@ import 'peer_card.dart';
 typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
 
+@visibleForTesting
+bool hasPrivateServerPeerIds(Iterable<String> ids) => ids.any((id) {
+      final separator = id.indexOf('@');
+      if (separator < 0) return false;
+      final server = id.substring(separator + 1).split('?').first;
+      return server.isNotEmpty && server != 'public';
+    });
+
 class PeerSortType {
   static const String remoteId = 'Remote ID';
   static const String remoteHost = 'Remote Host';
@@ -330,7 +338,10 @@ class _PeersViewState extends State<_PeersView>
           final skipIfMobile =
               (isAndroid || isIOS) && !stateGlobal.isInMainPage;
           final skipIfNotActive = skipIfIsWeb || skipIfMobile || !_isActive;
-          if (!skipIfNotActive && (_queryCount < _maxQueryCount || !p)) {
+          if (!skipIfNotActive &&
+              (_queryCount < _maxQueryCount ||
+                  !p ||
+                  hasPrivateServerPeerIds(_curPeers))) {
             if (now.difference(_lastQueryTime) >= _queryInterval) {
               if (_curPeers.isNotEmpty) {
                 bind.queryOnlines(ids: _curPeers.toList(growable: false));

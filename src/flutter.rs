@@ -2113,6 +2113,8 @@ pub mod sessions {
     }
 
     pub fn close_other_connections_on_remote_desktop_window_close(desktop: &FlutterSession) {
+        use base::config::additional_servers::canonicalize_host;
+
         if !LocalConfig::get_bool_option(
             keys::OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE,
         ) || !desktop.is_default()
@@ -2120,13 +2122,38 @@ pub mod sessions {
             return;
         }
         let peer_id = desktop.get_id();
-        let sessions: Vec<_> = SESSIONS
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|((id, conn_type), _)| id == &peer_id && *conn_type != ConnType::DEFAULT_CONN)
-            .map(|(_, session)| session.clone())
-            .collect();
+        let matches_peer = |id: &str| {
+            if id == peer_id {
+                return true;
+            }
+            let (Some((peer, host)), Some((other_peer, other_host))) =
+                (peer_id.split_once('@'), id.split_once('@'))
+            else {
+                return false;
+            };
+            if peer.is_empty() || peer != other_peer || host == "public" || other_host == "public" {
+                return false;
+            }
+            matches!(
+                (canonicalize_host(host), canonicalize_host(other_host)),
+                (Ok(host), Ok(other_host)) if host == other_host
+            )
+        };
+        let sessions: Vec<_> = {
+            let sessions = SESSIONS.read().unwrap();
+            if sessions.iter().any(|((id, conn_type), _)| {
+                *conn_type == ConnType::DEFAULT_CONN && matches_peer(id)
+            }) {
+                return;
+            }
+            sessions
+                .iter()
+                .filter(|((id, conn_type), _)| {
+                    *conn_type != ConnType::DEFAULT_CONN && matches_peer(id)
+                })
+                .map(|(_, session)| session.clone())
+                .collect()
+        };
         for session in sessions {
             session.close();
             session
@@ -2391,16 +2418,35 @@ pub mod sessions {
 
         #[test]
         fn closing_last_desktop_window_stops_same_peer_connections_before_ui_cleanup() {
+            check_close_other_connections("close-test-a", "close-test-a", "close-test-b");
+            check_close_other_connections(
+                "close-test-a@office.example",
+                "close-test-a@OFFICE.example:21116",
+                "close-test-a@other.example:21116",
+            );
+            check_close_other_connections(
+                "close-test-a@public",
+                "close-test-a@public",
+                "close-test-a@public:21116",
+            );
+            check_close_other_connections(
+                "close-test-a@public:21116",
+                "close-test-a@public:21116",
+                "close-test-a@public",
+            );
+        }
+
+        fn check_close_other_connections(desktop_peer: &str, linked_peer: &str, other_peer: &str) {
             let mut receivers = Vec::new();
             let (desktop_id, display_id) = (SessionID::new_v4(), SessionID::new_v4());
             for (id, kind) in [
-                ("close-test-a", ConnType::DEFAULT_CONN),
-                ("close-test-a", ConnType::FILE_TRANSFER),
-                ("close-test-a", ConnType::PORT_FORWARD),
-                ("close-test-a", ConnType::RDP),
-                ("close-test-a", ConnType::VIEW_CAMERA),
-                ("close-test-a", ConnType::TERMINAL),
-                ("close-test-b", ConnType::FILE_TRANSFER),
+                (desktop_peer, ConnType::DEFAULT_CONN),
+                (linked_peer, ConnType::FILE_TRANSFER),
+                (linked_peer, ConnType::PORT_FORWARD),
+                (linked_peer, ConnType::RDP),
+                (linked_peer, ConnType::VIEW_CAMERA),
+                (linked_peer, ConnType::TERMINAL),
+                (other_peer, ConnType::FILE_TRANSFER),
             ] {
                 let session = FlutterSession::default();
                 let mut lc = session.lc.write().unwrap();
@@ -2422,7 +2468,11 @@ pub mod sessions {
                 .unwrap()
                 .get(option)
                 .cloned();
-            let desktop = get_session_by_session_id(&desktop_id).unwrap();
+            let desktop = SESSIONS
+                .write()
+                .unwrap()
+                .remove(&(desktop_peer.into(), ConnType::DEFAULT_CONN))
+                .unwrap();
             for value in ["", "N"] {
                 OVERWRITE_LOCAL_SETTINGS
                     .write()
@@ -2433,6 +2483,10 @@ pub mod sessions {
                     .iter_mut()
                     .all(|(_, _, rx)| rx.try_recv().is_err()));
             }
+            SESSIONS.write().unwrap().insert(
+                (desktop_peer.into(), ConnType::DEFAULT_CONN),
+                desktop.clone(),
+            );
             OVERWRITE_LOCAL_SETTINGS
                 .write()
                 .unwrap()
@@ -2441,10 +2495,39 @@ pub mod sessions {
             for (_, kind, rx) in &mut receivers {
                 assert!(*kind == ConnType::DEFAULT_CONN || rx.try_recv().is_err());
             }
+            if desktop_peer != linked_peer {
+                let other_desktop = FlutterSession::default();
+                other_desktop.lc.write().unwrap().initialize(
+                    linked_peer.into(),
+                    ConnType::DEFAULT_CONN,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    "",
+                );
+                let other_desktop_id = SessionID::new_v4();
+                other_desktop
+                    .session_handlers
+                    .write()
+                    .unwrap()
+                    .insert(other_desktop_id, Default::default());
+                SESSIONS.write().unwrap().insert(
+                    (linked_peer.into(), ConnType::DEFAULT_CONN),
+                    other_desktop,
+                );
+                crate::flutter_ffi::session_close(other_desktop_id);
+                assert!(receivers.iter_mut().all(|(_, _, rx)| rx.try_recv().is_err()));
+            }
             crate::flutter_ffi::session_close(desktop_id);
             for (id, kind, mut rx) in receivers {
                 let closed = matches!(rx.try_recv(), Ok(Data::Close));
-                assert_eq!(closed, id == "close-test-a", "{id} {kind:?}");
+                assert_eq!(
+                    closed,
+                    id == desktop_peer || id == linked_peer,
+                    "{id} {kind:?}"
+                );
                 SESSIONS.write().unwrap().remove(&(id.into(), kind));
             }
             let mut options = OVERWRITE_LOCAL_SETTINGS.write().unwrap();
