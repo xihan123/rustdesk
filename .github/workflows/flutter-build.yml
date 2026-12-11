@@ -1667,6 +1667,7 @@ jobs:
           cd $(dirname $(dirname $(which flutter)))
           if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.5_gradle_maven_central.diff
           fi
 
       - name: Get Flutter packages (lockfile enforced)
@@ -1959,6 +1960,7 @@ jobs:
           cd $(dirname $(dirname $(which flutter)))
           if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.5_gradle_maven_central.diff
           fi
 
       - name: Get Flutter packages (lockfile enforced)

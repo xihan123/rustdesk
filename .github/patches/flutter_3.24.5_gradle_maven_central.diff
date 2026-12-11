@@ -1,0 +1,11 @@
+diff --git a/packages/flutter_tools/gradle/settings.gradle.kts b/packages/flutter_tools/gradle/settings.gradle.kts
+--- a/packages/flutter_tools/gradle/settings.gradle.kts
++++ b/packages/flutter_tools/gradle/settings.gradle.kts
+@@ -2,6 +2,6 @@ dependencyResolutionManagement {
+     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+     repositories {
+         google()
+-        mavenCentral()
++        maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
+     }
+ }
