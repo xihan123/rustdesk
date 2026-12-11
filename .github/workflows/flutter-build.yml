@@ -242,6 +242,29 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Provide unzip for Flutter action
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then
+              exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/flutter-tools"
+          cat > "$RUNNER_TEMP/flutter-tools/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$#" -ne 5 || "$1" != "-q" || "$2" != "-o" || "$4" != "-d" ]]; then
+            echo "Expected unzip -q -o ZIP -d DIR" >&2
+            exit 2
+          fi
+          archive="$3"
+          destination="$5"
+          mkdir -p "$destination"
+          system_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+          exec "$system_tar" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$destination")"
+          EOF
+          chmod +x "$RUNNER_TEMP/flutter-tools/unzip"
+          echo "$RUNNER_TEMP/flutter-tools" >> "$GITHUB_PATH"
+
       - name: Install flutter
         id: flutter
         # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
@@ -253,6 +276,13 @@ jobs:
           channel: "stable"
           flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_WINDOWS_ARM_VERSION || env.FLUTTER_VERSION }}
           architecture: x64
+
+      - name: Verify Flutter installation
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:FLUTTER_ROOT\bin\flutter.bat")) {
+            throw "Flutter installation is missing $env:FLUTTER_ROOT\bin\flutter.bat"
+          }
 
       - name: Force arm64 Dart SDK + engine
         # The x64 SDK subosito installs bundles an x64 Dart with a matching engine-dart-sdk.stamp,
@@ -746,7 +776,8 @@ jobs:
           echo "output_folder=./Release" >> $GITHUB_OUTPUT
           curl -LJ -o ./usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
           echo "629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51  usbmmidd_v2.zip" | sha256sum -c -
-          unzip usbmmidd_v2.zip
+          system_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+          "$system_tar" -xf usbmmidd_v2.zip
           # Do not remove x64 files, because the user may run the 32bit version on a 64bit system.
           # Do not remove ./usbmmidd_v2/deviceinstaller64.exe, as x86 exe cannot install and uninstall drivers when running on x64,
           # we need the x64 exe to install and uninstall the driver.
@@ -1061,7 +1092,14 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
+              llvm_prefix="$(brew --prefix llvm@20)"
+              test -f "$llvm_prefix/lib/libclang.dylib"
+              echo "LIBCLANG_PATH=$llvm_prefix/lib" >> "$GITHUB_ENV"
+              brew install create-dmg
+          else
+              brew install llvm create-dmg
+          fi
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
